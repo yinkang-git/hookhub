@@ -1,46 +1,50 @@
-# 按提交部署与回滚
+# HookHub 按提交部署与回滚
 
-正式上线仍必须配置 Nginx，请先看 [正式部署手册](PRODUCTION.md)。本文保留原版本目录迁移与回滚约定。
+[部署契约 v2](CONTRACT.md) 区分 checkout 与运行目录。维护者审核完整 40 位 SHA 并操作版本切换；服务不自动跟踪最新代码，部署不访问 GitHub，也不触碰[公网入口](PRODUCTION.md)。
 
-这套脚本由维护者手动执行，不监听 GitHub，不自动拉取最新代码。只接受完整的小写 40 位 SHA，且提交必须在 `origin/main` 的第一父链上（合并提交或 squash 后提交均可；不直接部署 PR head）。不要在服务器用 `git pull` 修改正在运行的目录。
+## 一次性隔离
 
-## 目录与权限
+- `/opt/hookhub/current` 是指向 `releases/<sha>` 的软链接。版本目录、安装工具快照和导入区由 root 持有，不允许服务、验证用户或 checkout 用户写入。不要对 `current`、`releases/` 或工具快照执行 Git 操作。
+- 安装 `hookhub.service`、`hookhub.slice`。创建专用无登录的非 root 用户和组，默认均为 `hookhub`；不给 sudo、容器权限或业务凭据。另建无登录的 `hookhub-check` 用户和同名主组，不加额外组且不读生产凭据与状态。版本测试由这个用户执行，不以 root 或服务用户运行。
+- 改服务用户名或组，在 `systemctl edit hookhub.service` 的 `[Service]` 中覆盖 `User=` / `Group=`。保留原 unit 安全项；迁移现有 UID/GID 时由维护者先备份并确认状态所有权、目录和文件权限。改资源限额，在 `systemctl edit hookhub.slice` 的 `[Slice]` 中覆盖 `CPUQuota=`、`MemoryHigh=`、`MemoryMax=`、`TasksMax=`。不要改仓库默认模板。首次安装或修改 unit／drop-in 后先验证生效配置再 `daemon-reload`；常规版本更新不需要重装它们。
+- `/etc/hookhub/hub.json` 由 root 持有、0600，经 systemd 交付给服务。活数据库 `/var/lib/hookhub/hub.sqlite` 及 SQLite 辅助文件只能由专用服务用户读写，文件 0600、私有目录 0700；不把可写数据库设成 root:0600。部署不替换或清理状态。root 控制的可选 `/etc/hookhub/service.env` 用 [示例中的键](service.env.example)，每行只填一个字面 `KEY=value`，不写变量展开、续行或行尾注释。部署健康检查使用 systemd 启动时相同的端口。
+- 若从旧的平铺代码初次迁移，先备份现行 unit、drop-in 和状态，并保留旧代码。安装版本化 unit 后不手动重启，执行下方部署。首次激活失败时脚本会撤去指针、停止服务；管理员恢复备份的 unit、`daemon-reload` 后再启动旧服务并检查状态。
 
-- `/opt/hookhub/releases/<sha>/`：版本快照，管理员持有，服务和测试用户不可写。通过测试后才入版本目录。
-- `/opt/hookhub/current`：相对软链接 `releases/<sha>`。同一个文件系统内用原子 rename 切换，`flock` 防止同时部署。
-- `/etc/hookhub/`：原有私密配置、凭据和可选的 `service.env`，部署脚本不写。
-- `/var/lib/hookhub/`：原有 SQLite 状态，部署/回滚不复制、不恢复、不清理数据库。
-- `/opt/hookhub-tools/<审核过的工具版本>/`：root 持有的工具快照，保留已审核源码的完整目录结构，包含部署工具与 Nginx 模板。禁止从开发账号可写的 checkout 以 root 运行脚本。
+## 普通账号取得已审核的源码
 
-`hookhub.service` 仍由系统级 systemd 管理，以专用 Linux 用户 `hookhub` 运行并保留原 slice。另建无登录验证用户和同名组 `hookhub-check`，不加其他组、不给 sudo、不给容器权限或任何生产凭据和状态读取权限。版本测试以这个身份在独立临时目录运行；不以 root 或服务用户执行测试。
-
-## 旧版平铺部署的首次迁移
-
-1. 记录旧运行 SHA、实际 unit/slice、`service.env` 与原代码位置，保留现有回退快照。**不要搬走旧 `/opt/hookhub/src` 或覆盖旧启动脚本**。本轮只新增版本目录和指针；旧平铺代码可用于首次迁移失败后的恢复。
-2. 从审核过的只读工具快照运行 `prepare <合并 SHA>`。它检查来源、暂存和测试发布版，**不启动服务、不动 current**。确认 HookHub 的 Node 24 路径和现行回环端口。
-3. 备份旧的生效 unit 与 drop-in。安装新版 unit，确保 `WorkingDirectory=/opt/hookhub/current`、`ExecStart` 指向 `current/deploy/start-hookhub.sh`，不要改原凭据、Node 路径、状态目录或 slice 限额。目标机执行 `systemd-analyze verify`，通过再 `daemon-reload`。此时不要手动重启。
-4. 运行 `deploy <合并 SHA>`。它核对版本并切 `current`，仅重启 HookHub，等待回环健康响应包含正确 SHA。首次迁移如果失败（尚无版本化 `current`），脚本会撤去指针并停止 HookHub；由维护者还原已备份的旧 unit 与 drop-in，`daemon-reload` 后只启动 HookHub 恢复旧平铺版，确认健康和状态库。不要把没有发布清单的旧平铺版冒充一个可自动回滚的版本。
-5. 版本化部署成功后，常规更新不重装 unit、不 `daemon-reload`；确有 unit 变更时另行审核。保持原来的开机自启状态。
-
-## 日常命令
-
-从管理员已审核的工具快照运行。若 Node 24 不在 `/usr/bin/node`，像下面这样明确指定它；非默认端口用最后一个参数传实际回环端口。
+新机由专用非 root checkout 账号 clone 到单独目录。公开仓库可匿名只读拉取；需要鉴权时使用仓库级**只读 Deploy Key**，由管理员在仓库外保存为 root:0600，可独立撤销。实际 clone/fetch 仍以 checkout 账号执行：让管理员通过限时 SSH agent 或受管凭据代理提供签名；不要让 checkout 用户读取私钥文件，不要以 root 运行 fetch，不把私钥写入工具快照或日志。服务和验证用户不持有拉取凭据。
 
 ```sh
-# 示例：替换三个变量为服务器上已确认的绝对路径、完整 SHA 和实际回环端口。
-sudo env HOOKHUB_DEPLOY_NODE="$NODE24" /bin/sh "$TOOLS/deploy/hookhub-release" prepare "$SHA" "$PORT"
-sudo env HOOKHUB_DEPLOY_NODE="$NODE24" /bin/sh "$TOOLS/deploy/hookhub-release" deploy "$SHA" "$PORT"
-sudo env HOOKHUB_DEPLOY_NODE="$NODE24" /bin/sh "$TOOLS/deploy/hookhub-release" rollback "$OLD_SHA" "$PORT"
+git clone --no-tags "$READ_ONLY_REPO_URL" "$CHECKOUT"
+git -C "$CHECKOUT" fetch --no-tags origin main
+MAIN_SHA=$(git -C "$CHECKOUT" rev-parse --verify refs/remotes/origin/main)
+git -C "$CHECKOUT" rev-list --first-parent "$MAIN_SHA" | grep -Fx -- "$SHA"
+git -C "$CHECKOUT" switch --detach "$SHA"
+git -C "$CHECKOUT" bundle create "$EXPORT_BUNDLE" refs/remotes/origin/main
 ```
 
-- `prepare` 只准备；`deploy` 也能自动准备尚未安装的版本。已经准备且权限、清单均符合的版本可复用，不重跑测试。所有动作均对同一个 HookHub 使用同一把锁。
-- `rollback` 仅选择已安装、清单可验证的版本，不联网拉取。部署或回滚失败时，若之前有版本化指针，切回去、重启并验证真实健康与旧 SHA，然后以失败退出。若恢复也失败，立即报告，检查 `current`、systemd 日志和状态目录，不自动继续试其他版本。
-- `GET /healthz` 的 `revision` 来自启动时读取的版本清单；直接从源码运行时无此字段。检查的是回环上的响应，不应通过公网反代公开该端点。
-- 目前只允许相互兼容的 SQLite 状态格式 1；脚本不做迁移。任何改变持久化队列格式的版本都必须更新格式标记，并另行制定备份/迁移/回滚方案，不能用此脚本跨格式强行回滚。若升级进程被强制终止，请先用 `readlink /opt/hookhub/current` 和回环健康响应核对指针和运行版本，再决定重新部署或显式回滚。
-- 旧版本默认保留，不自动清理。只在确认回退窗口结束后，由管理员另行清理未指向的旧目录。
+首次 clone 后日常只需要在相同 checkout fetch，重新核对 `MAIN_SHA` 与获准 `SHA`，再切到该 SHA。若用日常分支 checkout，可先 `git pull --ff-only` 更新分支，但不能以「最新」代替审核的版本。不要用 `git reset --hard` 清理有用户未保存改动的目录。
 
-## 验收
+## 管理员审核和安装（在线、离线同一路径）
 
-- 在隔离测试机或临时服务中留下待处理信号。部署新版本后，回环健康应报告新 SHA；确认消息仍可领取和回执，重投不重复。
-- 在独立环境模拟启动失败，脚本须回到前一个已安装版本并校验旧 SHA；确认退出码仍非零，运维人员不会把失败升级当作成功。
-- 本轮不安装反代、不开放网络、不修改 eBoy 或 Yip，不需要 GitHub 写权限或 token。
+维护者独立核实 `MAIN_SHA` 是已审核的 GitHub `main` 快照，不信任由 bundle 自己声称的分支来源。离线主机由可信的联网机提供同样的完整 bundle 和独立核准的两个 SHA，按管理员认可的通道传输。只接受完整包，不接受依赖目标机其他 Git 对象的增量包。
+
+把 bundle 导入由 root 持有且各级父目录均不允许非管理员写入的目录，使用其绝对路径 `BUNDLE`。部署脚本在隔离 Git 数据目录读取该包，不联网；核对 bundle 的 main tip 和目标在第一父链的位置，只从已核准的提交生成快照。工具 `TOOLS` 是管理员审核后安装的、整棵 root 持有的工具快照；不得从 checkout 以 root 执行工具。
+
+```sh
+# prepare 只验证并安装不可变快照，不切换也不重启
+sudo env HOOKHUB_DEPLOY_NODE="$NODE24" /bin/sh "$TOOLS/deploy/hookhub-release" prepare "$SHA" \
+  --bundle "$BUNDLE" --main-sha "$MAIN_SHA"
+
+# deploy 可以复用已准备快照，也可附相同导入参数一键准备并激活
+sudo env HOOKHUB_DEPLOY_NODE="$NODE24" /bin/sh "$TOOLS/deploy/hookhub-release" deploy "$SHA"
+sudo env HOOKHUB_DEPLOY_NODE="$NODE24" /bin/sh "$TOOLS/deploy/hookhub-release" rollback "$OLD_SHA"
+```
+
+旧命令的可选位置端口仍作为一致性断言，不能覆盖 `service.env`。已有已验证的版本可直接部署或回滚；新版本必须显式附 bundle。所有动作共用锁。切换后只重启 HookHub，验证 systemd 活跃以及回环 `/healthz` 的准确运行 SHA；失败尝试恢复并验证旧版本，仍以失败退出。恢复失败时人工检查 `current`、日志与状态，不继续盲试其他版本。
+
+本工具不跨状态版本迁移、不主动清理旧目录，不读取或修改服务器已有的入口配置。公网投递验收另做。
+
+## 发布
+
+通过完整测试后，经 PR 合入 `main`。在已审核的**实际合并提交**上创建与 `package.json` 一致的版本 tag；记录 tag 名和它解析到的完整 40 位 SHA。不要给 PR head 打发布 tag，也不要自动部署新 tag。

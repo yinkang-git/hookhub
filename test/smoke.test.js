@@ -80,5 +80,6 @@ test('systemd launcher stages a 0440 credential into private runtime config and 
   assert.match(startup,/listening on loopback/);
   assert.equal(statSync(original).mode & 0o777,0o440);
   assert.equal(statSync(join(runtime,'hub.json')).mode & 0o777,0o600);
+  assert.equal(statSync(state).mode & 0o777,0o600);
   assert.equal((await fetch('http://127.0.0.1:'+port+'/healthz')).status,200);
 });
