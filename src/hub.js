@@ -26,18 +26,10 @@ export function loadRegistry(config) {
   return { repos, workers };
 }
 
-function readBody(req, max) {
-  return new Promise((resolve, reject) => {
-    const chunks = [];
-    let size = 0;
-    req.on('error', reject);
-    req.on('data', part => {
-      size += part.length;
-      if (size > max) { req.pause(); reject(fail(413)); return; }
-      chunks.push(part);
-    });
-    req.on('end', () => resolve(Buffer.concat(chunks)));
-  });
+async function readBody(req) {
+  const parts = [];
+  for await (const part of req) parts.push(part);
+  return Buffer.concat(parts);
 }
 function decode(raw) {
   try {
@@ -77,8 +69,7 @@ export function createHub({ config, store, webhookOnly = false, revision = null 
         if (!r) throw fail(404);
         const signature = /^sha256=([a-f0-9]{64})$/.exec(req.headers['x-hub-signature-256'] ?? '')?.[1];
         if (!signature) throw fail(401);
-        if (Number(req.headers['content-length']) > 1024 * 1024) throw fail(413);
-        const raw = await readBody(req, 1024 * 1024);
+        const raw = await readBody(req);
         if (!equalHex(signature, createHmac('sha256', r.secret).update(raw).digest('hex'))) throw fail(401);
         const p = decode(raw);
         if (p.repository?.id !== r.id) throw fail(403);
@@ -92,8 +83,7 @@ export function createHub({ config, store, webhookOnly = false, revision = null 
         const w = workers.get(work[1]);
         const bearer = /^Bearer ([a-f0-9]{64})$/.exec(req.headers.authorization ?? '')?.[1];
         if (!w || !bearer || !equalHex(digest(bearer), w.tokenHash)) throw fail(401);
-        if (Number(req.headers['content-length']) > 4096) throw fail(413);
-        const raw = await readBody(req, 4096);
+        const raw = await readBody(req);
         if (work[2] === 'claim') {
           if (raw.length) throw fail(400);
           const task = store.claim(w.repo, w.id);

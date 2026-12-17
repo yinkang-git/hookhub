@@ -119,16 +119,17 @@ test('registry rejects cross-repo shared Webhook secrets and duplicate executor 
   assert.throws(()=>loadRegistry(w),/Invalid/);
 });
 
-test('streamed bodies over the limit get 413 before dispatch', async t => {
-  const {base,worker} = await fixture(t);
-  const body = new ReadableStream({ start(controller) {
-    controller.enqueue(new Uint8Array(5_000)); controller.close();
-  }});
-  const response = await fetch(base+'/v1/workers/one/claim',{
-    method:'POST',duplex:'half',body,headers:{ authorization:'Bearer '+token },
+test('the HTTP app does not impose a site-specific body size limit', async t => {
+  const {hook,worker,base} = await fixture(t);
+  const large={...issue,issue:{...issue.issue,body:'x'.repeat(1024*1024+1)}};
+  assert.equal((await (await hook(large)).json()).status,'queued');
+  const task=await (await worker('claim')).json();
+  assert.equal(task.signal.issue,7);
+  assert.equal(Object.hasOwn(task.signal,'body'),false);
+  const response=await fetch(base+'/v1/workers/one/claim',{
+    method:'POST',body:'x'.repeat(5000),headers:{authorization:'Bearer '+token},
   });
-  assert.equal(response.status,413);
-  assert.equal((await worker('claim')).status,204);
+  assert.equal(response.status,400); // claim requires an empty body, regardless of size
 });
 
 test('secondary listener requires an explicit private IPv4 address', () => {

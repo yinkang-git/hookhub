@@ -1,18 +1,18 @@
 import { spawnSync } from 'node:child_process';
 import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync, readdirSync, realpathSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { activate, assertSHA, currentRevision, validateRelease } from './release-core.mjs';
+import { activate, currentRevision, validateRelease } from './release-core.mjs';
 import { STATE_FORMAT } from '../src/revision.js';
-import { LOOPBACK, listenerPort } from '../src/settings.js';
+import { LOOPBACK } from '../src/settings.js';
 import { parseServiceConfig } from './service-config.mjs';
+import { importApprovedSource, releaseArgs } from './release-source.mjs';
 
 const ROOT = '/opt/hookhub';
 const RELEASES = join(ROOT, 'releases');
-const REMOTE = 'https://github.com/yinkang-git/hookhub.git';
 const SERVICE = 'hookhub.service';
 const VERIFY_USER = 'hookhub-check';
-const BASE_ENV = { PATH: '/usr/sbin:/usr/bin:/sbin:/bin', LANG:'C', GIT_TERMINAL_PROMPT:'0', GIT_CONFIG_NOSYSTEM:'1', GIT_CONFIG_GLOBAL:'/dev/null', GIT_ALLOW_PROTOCOL:'https' };
+const BASE_ENV = { PATH: '/usr/sbin:/usr/bin:/sbin:/bin', LANG:'C', GIT_TERMINAL_PROMPT:'0', GIT_CONFIG_NOSYSTEM:'1', GIT_CONFIG_GLOBAL:'/dev/null', GIT_ALLOW_PROTOCOL:'file' };
 
 function run(bin, args, { cwd, input, timeout = 60_000, binary = false, env = BASE_ENV } = {}) {
   const r = spawnSync(bin,args,{cwd,input,env,timeout,maxBuffer:32*1024*1024,encoding:binary?undefined:'utf8' });
@@ -44,18 +44,27 @@ function ensureInstalled(sha) {
   return path;
 }
 
-function stage(sha) {
-  const gitDir = mkdtempSync('/var/tmp/hookhub-git-');
+function stage(sha,source) {
+  const existing=join(RELEASES,sha);
+  if (!source) {
+    try { return ensureInstalled(sha); }
+    catch (error) {
+      if (error.code!=='ENOENT') throw error;
+      throw new Error('Version not prepared. Supply a reviewed --bundle and --main-sha to import it offline.');
+    }
+  }
+  for(let parent=dirname(source.bundle);;parent=dirname(parent)) {
+    trusted(parent,true);
+    if (parent==='/') break;
+  }
+  trusted(source.bundle,false);
+  const gitDir=mkdtempSync('/var/tmp/hookhub-git-');
   let staging, verifier;
   try {
     const workEnv={...BASE_ENV,HOME:gitDir};
     run('/usr/bin/git',['init','--bare','--quiet',gitDir],{env:workEnv});
     const git=(args,options={})=>run('/usr/bin/git',['--git-dir='+gitDir,...args],{env:workEnv,...options});
-    git(['fetch','--quiet','--no-tags',REMOTE,'+refs/heads/main:refs/remotes/origin/main'],{timeout:120_000});
-    if (git(['rev-parse','--verify',sha+'^{commit}']).trim()!==sha) throw new Error('Not the exact requested commit.');
-    if (!git(['rev-list','--first-parent','refs/remotes/origin/main']).split('\n').includes(sha))
-      throw new Error('The SHA is not a deployment revision in the first-parent history of origin/main.');
-    const existing = join(RELEASES,sha);
+    importApprovedSource(git,source,sha);
     try { lstatSync(existing); return ensureInstalled(sha); }
     catch (error) { if (error.code!=='ENOENT') throw error; }
     const entries=git(['ls-tree','-rz','--full-tree',sha]).split('\0').filter(Boolean);
@@ -118,17 +127,13 @@ async function waitHealthy(sha,port) {
 
 try {
   if (process.getuid?.()!==0) throw new Error('Run the deployment manager as root from the trusted wrapper.');
-  const [action,input,portArg,...other]=process.argv.slice(2);
-  if (!['prepare','deploy','rollback'].includes(action) || other.length || portArg?.startsWith('--'))
-    throw new Error('Usage: hookhub-release prepare|deploy|rollback <full-sha> [expected-port]; listeners are configured in /etc/hookhub/service.env.');
-  const sha=assertSHA(input);
-  const expectedPort=portArg===undefined ? undefined : listenerPort(portArg);
+  const {action,sha,expectedPort,source}=releaseArgs(process.argv.slice(2));
   trusted('/opt',true);
   trusted(ROOT,true);
   mkdirSync(RELEASES,{recursive:true,mode:0o755});
   trusted(RELEASES,true);
   if (action==='prepare') {
-    stage(sha);
+    stage(sha,source);
     console.log('Prepared %s; current and all services unchanged.',sha);
   } else {
     const {port}=readServiceConfig();
@@ -139,7 +144,7 @@ try {
     const previous=currentRevision(ROOT);
     if (previous) ensureInstalled(previous);
     if (action==='rollback' && !previous) throw new Error('No versioned current; use the documented one-time migration recovery.');
-    if (action==='deploy') stage(sha);
+    if (action==='deploy') stage(sha,source);
     else ensureInstalled(sha);
     const result=await activate({root:ROOT,target:sha,
       restart:()=>run('/usr/bin/systemctl',['restart',SERVICE]),

@@ -1,5 +1,7 @@
 # HookHub
 
+部署与开发以 [HookHub 契约 v2](deploy/CONTRACT.md) 为准。
+
 独立的 GitHub Webhook 转发中心。v0.1 只收取明确支持的事件、验签、持久化并向已注册的执行器交付结构化通知。示例执行器只打印信号类型并确认收件，不运行命令、不唤醒模型、不改 GitHub。收到通知不等于获得派工权限。
 
 - GitHub：可通过独立管理的 HTTPS 入口转发到 HookHub 的 `POST /webhooks/<repo-key>`，每仓库独立 secret。
@@ -10,7 +12,7 @@
 
 ## 本地验收
 
-Node.js 24 或以上，无第三方依赖：`npm test`。测试会启动本机 HTTP，使用模拟签名、临时 SQLite 和独立执行器身份。真实 eBoy Webhook 另行验收。
+Node.js 24 或以上，无第三方依赖：`npm test`。测试会启动本机 HTTP，使用模拟签名、临时 SQLite 和独立执行器身份。参考代理回归可通过 `NGINX_BIN=/path/to/nginx npm test` 显式运行；真实公网投递另行验收。
 
 在私有配置文件 `hub.json`（权限 0600）登记：
 
@@ -40,13 +42,13 @@ HOOKHUB_CONFIG="$PWD/hub.json" HOOKHUB_STATE="$PWD/state/hub.sqlite" npm start
 | 配置 | 行为 |
 | --- | --- |
 | `HOOKHUB_NODE` | Node 24+ 的绝对路径，默认 `/usr/bin/node` |
-| `HOOKHUB_PORT` | HookHub 内部监听端口（回环和桥接共用），默认 `3192` |
-| `HOOKHUB_WEBHOOK_BIND` | 默认空。只有容器反代无法访问回环时，才显式设为宿主机专用内网接口的 RFC 1918 IPv4。新增监听只接受 Webhook，健康检查和执行器接口仍只在回环。不接受公网 IP、域名或通配地址。 |
+| `HOOKHUB_PORT` | HookHub 内部监听端口（回环和可选私网地址共用）；留空沿用内置兼容默认值 |
+| `HOOKHUB_WEBHOOK_BIND` | 默认空。需要从独立网关接收 Webhook 时，才显式填写分配给本机的 RFC 1918 IPv4。新增监听只接受 Webhook，健康检查和执行器接口仍只在回环。不接受公网 IP、域名或通配地址。 |
 
-公网域名、TLS、公开路径和转发目标属于反代配置，不写到 HookHub 代码里。反代只放行所需的 Webhook 路由，保留原始请求体和签名头，限制请求大小及速率，不在代理日志写正文或鉴权头。启用桥接网段监听前，还应限制只有反代可访问该端口。不要与生产 Release 入口共用路径或 secret。
+公网入口策略由部署方决定；公网不能直连应用 HTTP。应用只提供 Webhook 认证和路由，不执行入口请求大小限制、限速或 IP 白名单。
 
 ## 按版本部署
 
 按[版本部署手册](deploy/RELEASES.md)准备隔离用户、systemd 和本地监听配置。部署只切换 HookHub、重启并校验运行 SHA，不需要 Nginx，不管理任何反向代理。
 
-若需要 GitHub 从公网投递，由服务器运维[独立配置 HTTPS 入口](deploy/PRODUCTION.md)，并单独测试真实投递。本机健康检查通过不代表已能从公网到达。
+若需要 GitHub 从公网投递，必须由服务器运维[独立配置 HTTPS 入口](deploy/PRODUCTION.md)，并单独测试真实投递。本机健康检查通过不代表已能从公网到达。
