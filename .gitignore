@@ -3,3 +3,5 @@ hub.json
 state/
 *.sqlite*
 node_modules/
+
+*.local.env

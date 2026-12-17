@@ -63,12 +63,12 @@ function normalize(event, p, r) {
   return null;
 }
 
-export function createHub({ config, store }) {
+export function createHub({ config, store, webhookOnly = false }) {
   const { repos, workers } = loadRegistry(config);
   const errorBody = { error: 'request rejected' };
   const server = http.createServer({ requestTimeout: 10_000, headersTimeout: 8_000, maxHeaderSize: 8192 }, async (req, res) => {
     try {
-      if (req.method === 'GET' && req.url === '/healthz') return send(res, 200, { ok: true });
+      if (!webhookOnly && req.method === 'GET' && req.url === '/healthz') return send(res, 200, { ok: true });
       if (req.method !== 'POST') throw fail(404);
       const hook = /^\/webhooks\/([A-Za-z0-9._-]{1,64})$/.exec(req.url);
       const work = /^\/v1\/workers\/([A-Za-z0-9._-]{1,64})\/(claim|ack)$/.exec(req.url);
@@ -88,7 +88,7 @@ export function createHub({ config, store }) {
         if (!signal) return send(res, 202, { status: 'ignored' });
         return send(res, 202, { status: store.enqueue(r.key, delivery, digest(raw), signal) ? 'queued' : 'duplicate' });
       }
-      if (work) {
+      if (work && !webhookOnly) {
         const w = workers.get(work[1]);
         const bearer = /^Bearer ([a-f0-9]{64})$/.exec(req.headers.authorization ?? '')?.[1];
         if (!w || !bearer || !equalHex(digest(bearer), w.tokenHash)) throw fail(401);

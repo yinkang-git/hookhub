@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, rmSync, mkdirSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawn, execFile } from 'node:child_process';
@@ -50,4 +50,35 @@ test('separate main and worker processes can deliver and drain a synthetic event
   assert.match(stdout,/Received signal issue-ready-signal/);
   const empty = await fetch(origin+'/v1/workers/test/claim',{method:'POST',headers:{authorization:'Bearer '+token}});
   assert.equal(empty.status,204);
+});
+
+test('systemd launcher stages a 0440 credential into private runtime config and starts the hub', { timeout: 10000 }, async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'hookhub-systemd-'));
+  const creds = join(dir,'credentials'), runtime = join(dir,'runtime');
+  mkdirSync(creds,{mode:0o700}); mkdirSync(runtime,{mode:0o700});
+  const original = join(creds,'hub.json');
+  writeFileSync(original, JSON.stringify({
+    repositories:[{id:321,key:'demo',secret:randomBytes(32).toString('hex'),readyLabel:'可开发',maintainers:[42]}],
+    workers:[],
+  }), {mode:0o440});
+  const tmp = createServer().listen(0,'127.0.0.1');
+  await once(tmp,'listening'); const port=tmp.address().port; await new Promise(resolve=>tmp.close(resolve));
+  const state=join(dir,'state.sqlite');
+  let main;
+  t.after(async () => {
+    if (main && main.exitCode === null && main.signalCode === null) {
+      const exited=once(main,'exit'); main.kill('SIGTERM'); await exited;
+    }
+    rmSync(dir,{recursive:true,force:true});
+  });
+  const env={ PATH:process.env.PATH, HOOKHUB_STATE:state, HOOKHUB_PORT:String(port),
+    HOOKHUB_NODE:process.execPath, CREDENTIALS_DIRECTORY:creds, RUNTIME_DIRECTORY:runtime };
+  await assert.rejects(exec(process.execPath,['src/main.js'],{env:{...env,HOOKHUB_CONFIG:original}}),
+    /Configuration must not be accessible to group or others/);
+  main=spawn('/bin/sh',['deploy/start-hookhub.sh'],{env,stdio:['ignore','pipe','pipe']});
+  const startup=await Promise.race([once(main.stdout,'data').then(([x])=>String(x)),once(main,'exit').then(()=> 'server exited')]);
+  assert.match(startup,/listening on loopback/);
+  assert.equal(statSync(original).mode & 0o777,0o440);
+  assert.equal(statSync(join(runtime,'hub.json')).mode & 0o777,0o600);
+  assert.equal((await fetch('http://127.0.0.1:'+port+'/healthz')).status,200);
 });

@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openStore } from '../src/store.js';
 import { createHub, loadRegistry } from '../src/hub.js';
+import { webhookBind } from '../src/settings.js';
 
 const secret = 'a'.repeat(64), token = 'b'.repeat(64), other = 'c'.repeat(64);
 const hash = x => createHash('sha256').update(x).digest('hex');
@@ -19,9 +20,9 @@ const config = { repositories: [
 const issue = { action:'labeled', repository:{id:123}, sender:{id:41}, label:{name:'可开发'},
   issue:{number:7,state:'open',body:'Never forward issue body'} };
 
-async function fixture(t) {
+async function fixture(t, webhookOnly = false) {
   const store = openStore(':memory:');
-  const server = createHub({config,store});
+  const server = createHub({config,store,webhookOnly});
   await new Promise((resolve,reject) => { server.once('error',reject); server.listen(0,'127.0.0.1',resolve); });
   t.after(async () => {
     await new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });
@@ -128,4 +129,21 @@ test('streamed bodies over the limit get 413 before dispatch', async t => {
   });
   assert.equal(response.status,413);
   assert.equal((await worker('claim')).status,204);
+});
+
+test('secondary listener requires an explicit private IPv4 address', () => {
+  assert.equal(webhookBind(undefined), null);
+  assert.equal(webhookBind(''), null);
+  for (const ip of ['10.1.2.3', '172.31.0.1', '192.168.0.1']) assert.equal(webhookBind(ip), ip);
+  for (const ip of ['0.0.0.0', '::', '127.0.0.1', '8.8.8.8', '172.32.0.1', 'example.org', ' 10.0.0.1']) {
+    assert.throws(() => webhookBind(ip), /RFC 1918/);
+  }
+});
+
+test('secondary listener admits signed webhooks, not worker endpoints or health', async t => {
+  const {hook,worker,base} = await fixture(t,true);
+  assert.equal((await (await hook(issue)).json()).status,'queued');
+  assert.equal((await worker('claim')).status,404);
+  assert.equal((await worker('ack',{ack:{id:1,lease:'0'.repeat(36),outcome:'done'}})).status,404);
+  assert.equal((await fetch(base+'/healthz')).status,404);
 });
