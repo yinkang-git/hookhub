@@ -47,8 +47,8 @@ HOOKHUB_CONFIG="$PWD/hub.json" HOOKHUB_STATE="$PWD/state/hub.sqlite" npm start
 
 ## 隔离主机部署（供维护者验收，未自动安装）
 
-1. 由管理员创建专用无登录用户和同名组 `hookhub`，不授予 sudo、Docker 组、业务数据或 Yip 权限。把审核过的版本复制到管理员拥有、服务不可写的 `/opt/hookhub`，如果 Node 24 不在 /usr/bin/node，把实际绝对路径写进 /etc/hookhub/service.env 的 HOOKHUB_NODE；不要改全局 Node。将私有配置放到管理员控制的 `/etc/hookhub/hub.json`，权限 0600。
-2. 安装 `deploy/hookhub.service` 和 `deploy/hookhub.slice`，检查前者使用专用用户、后者有独立 CPU / 内存限制。服务默认只监听 `127.0.0.1:3192`，SQLite 保存在独立状态目录。systemd 通过 `LoadCredential` 交付配置，仓库的启动脚本会在 0700 的临时运行目录中生成一份 0600 配置；不放宽手动配置文件的权限检查。运行目录由 systemd 在服务停止后清理。
+1. 由管理员创建专用无登录用户和同名组 `hookhub`，不授予 sudo、Docker 组、业务数据或 Yip 权限。使用[按提交部署与回滚手册](deploy/RELEASES.md)先准备管理员持有的版本快照，系统服务从 `/opt/hookhub/current` 启动。如果 Node 24 不在 /usr/bin/node，把实际绝对路径写进 /etc/hookhub/service.env 的 HOOKHUB_NODE；不要改全局 Node。将私有配置放到管理员控制的 `/etc/hookhub/hub.json`，权限 0600。
+2. 按版本部署手册安装 `deploy/hookhub.service` 和 `deploy/hookhub.slice`，检查前者使用专用用户、后者有独立 CPU / 内存限制。已有平铺部署须走手册的首次迁移步骤，不要直接覆盖后重启。服务默认只监听 `127.0.0.1:3192`，SQLite 保存在独立状态目录。systemd 通过 `LoadCredential` 交付配置，仓库的启动脚本会在 0700 的临时运行目录中生成一份 0600 配置；不放宽手动配置文件的权限检查。运行目录由 systemd 在服务停止后清理。
 3. 先检查 loopback 的 `GET /healthz`，再由维护者到 **eBoy** 注册新 Hook，Content type 选 JSON，只订 Issues 和 Pull request reviews。测试前只注册无执行权限的示例执行器。
 4. 验收：ping 成功；加就绪标签产生一条信号；重投不重复；错误身份不能领；Review 只产生待人工确认信号，不触发代码执行。保存脱敏交付记录；未达到全部边界前不接 Yip。
 5. 回退：停用 eBoy 的测试 Hook，停止专用服务。保留私有状态库供核对，不动既有生产服务。
