@@ -1,0 +1,131 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { createHash, createHmac } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { openStore } from '../src/store.js';
+import { createHub, loadRegistry } from '../src/hub.js';
+
+const secret = 'a'.repeat(64), token = 'b'.repeat(64), other = 'c'.repeat(64);
+const hash = x => createHash('sha256').update(x).digest('hex');
+const config = { repositories: [
+  { id: 123, key: 'sandbox', secret, readyLabel: '可开发', maintainers: [41] },
+  { id: 124, key: 'two', secret: 'd'.repeat(64), readyLabel: '可开发', maintainers: [41] },
+], workers: [
+  { id: 'one', repo: 'sandbox', tokenHash: hash(token) },
+  { id: 'two', repo: 'two', tokenHash: hash(other) },
+]};
+const issue = { action:'labeled', repository:{id:123}, sender:{id:41}, label:{name:'可开发'},
+  issue:{number:7,state:'open',body:'Never forward issue body'} };
+
+async function fixture(t) {
+  const store = openStore(':memory:');
+  const server = createHub({config,store});
+  await new Promise((resolve,reject) => { server.once('error',reject); server.listen(0,'127.0.0.1',resolve); });
+  t.after(async () => {
+    await new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });
+    store.close();
+  });
+  const base = 'http://127.0.0.1:' + server.address().port;
+  const hook = (payload,{ id='delivery-1', event='issues', key='sandbox', signingKey=secret }={}) => {
+    const body = JSON.stringify(payload);
+    return fetch(base + '/webhooks/' + key, { method:'POST',body,headers:{
+      'content-type':'application/json','x-github-delivery':id,'x-github-event':event,
+      'x-hub-signature-256':'sha256='+createHmac('sha256',signingKey).update(body).digest('hex'),
+    }});
+  };
+  const worker = (action,{ id='one', auth=token, ack }={}) => fetch(base + '/v1/workers/' + id + '/' + action, {
+    method:'POST',headers:{authorization:'Bearer '+auth},body:ack ? JSON.stringify(ack) : undefined,
+  });
+  return { hook, worker, base };
+}
+
+test('HTTP lifecycle: signed Issue -> one scoped lease -> idempotent receipt', async t => {
+  const {hook,worker,base} = await fixture(t);
+  assert.equal((await fetch(base+'/healthz')).status,200);
+  assert.equal((await hook(issue,{signingKey:'0'.repeat(64)})).status,401);
+  assert.equal((await hook({...issue,repository:{id:124}})).status,403);
+  assert.equal((await hook({...issue,sender:{id:99}})).status,202);
+  assert.equal((await worker('claim')).status,204);
+  assert.equal((await (await hook(issue)).json()).status,'queued');
+  assert.equal((await (await hook(issue)).json()).status,'duplicate');
+  assert.equal((await (await hook(issue,{id:'renamed-delivery'})).json()).status,'duplicate');
+  assert.equal((await worker('claim',{auth:other})).status,401);
+  assert.equal((await worker('claim',{id:'two',auth:other})).status,204);
+  const responses = await Promise.all([worker('claim'),worker('claim')]);
+  assert.deepEqual(responses.map(x=>x.status).sort(),[200,204]);
+  const job = await responses.find(x=>x.status===200).json();
+  assert.deepEqual(job.signal,{kind:'issue-ready-signal',repositoryId:123,issue:7});
+  const ack = {id:job.id,lease:job.lease,outcome:'done'};
+  assert.equal((await worker('ack',{id:'two',auth:other,ack})).status,409);
+  assert.equal((await worker('ack',{ack})).status,200);
+  assert.equal((await worker('ack',{ack})).status,200);
+  assert.equal((await worker('claim')).status,204);
+});
+
+test('Review signal never carries authorization or text; approvals do not enqueue', async t => {
+  const {hook,worker} = await fixture(t);
+  const sha = 'f'.repeat(40);
+  const p = {action:'submitted',repository:{id:123},pull_request:{number:8,state:'open'},
+    review:{id:9001,state:'approved',commit_id:sha,body:'Do not forward'}};
+  const event = 'pull_request_review';
+  assert.equal((await (await hook(p,{id:'pass',event})).json()).status,'ignored');
+  assert.equal((await worker('claim')).status,204);
+  p.review.state = 'commented';
+  assert.equal((await (await hook(p,{id:'commented',event})).json()).status,'queued');
+  const job = await (await worker('claim')).json();
+  assert.deepEqual(job.signal,{kind:'review-signal',repositoryId:123,pull:8,review:9001,commit:sha,requiresHumanConfirmation:true});
+});
+
+test('leases and dedupe survive a DB restart; stale or foreign receipts are rejected', t => {
+  const dir = mkdtempSync(join(tmpdir(),'hookhub-'));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const path = join(dir,'hub.sqlite');
+  let time = 1000;
+  const opt = { now:()=>time, leaseMs:100, maxAttempts:3 };
+  let store = openStore(path,opt);
+  assert.ok(store.enqueue('sandbox','a','digest',{kind:'test'}));
+  const first = store.claim('sandbox','one');
+  store.close();
+  store = openStore(path,opt);
+  t.after(()=>store.close());
+  assert.equal(store.enqueue('sandbox','a','digest',{kind:'test'}),false);
+  assert.equal(store.claim('sandbox','two'),null);
+  time += 101;
+  assert.equal(store.ack('sandbox','one',first.id,first.lease,'done'),false);
+  const second = store.claim('sandbox','two');
+  assert.equal(second.id,first.id);
+  assert.notEqual(second.lease,first.lease);
+  assert.equal(second.attempt,2);
+  assert.equal(store.ack('sandbox','one',second.id,second.lease,'done'),false);
+  assert.ok(store.ack('sandbox','two',second.id,second.lease,'retry'));
+  assert.equal(store.claim('sandbox','two'),null);
+  time += 4001;
+  const third = store.claim('sandbox','two');
+  assert.equal(third.attempt,3);
+  assert.ok(store.ack('sandbox','two',third.id,third.lease,'retry'));
+  time += 60_000;
+  assert.equal(store.claim('sandbox','two'),null);
+});
+
+test('registry rejects cross-repo shared Webhook secrets and duplicate executor tokens', () => {
+  const r = structuredClone(config);
+  r.repositories[1].secret = r.repositories[0].secret;
+  assert.throws(()=>loadRegistry(r),/Invalid/);
+  const w = structuredClone(config);
+  w.workers[1].tokenHash = w.workers[0].tokenHash;
+  assert.throws(()=>loadRegistry(w),/Invalid/);
+});
+
+test('streamed bodies over the limit get 413 before dispatch', async t => {
+  const {base,worker} = await fixture(t);
+  const body = new ReadableStream({ start(controller) {
+    controller.enqueue(new Uint8Array(5_000)); controller.close();
+  }});
+  const response = await fetch(base+'/v1/workers/one/claim',{
+    method:'POST',duplex:'half',body,headers:{ authorization:'Bearer '+token },
+  });
+  assert.equal(response.status,413);
+  assert.equal((await worker('claim')).status,204);
+});
