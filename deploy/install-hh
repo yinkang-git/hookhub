@@ -31,10 +31,19 @@ trust_path "$node"
 trust_path "$(realpath -e -- "$app")"
 trust_path "$(realpath -e -- /usr/local/bin)"
 [ "$(/usr/bin/env -i PATH="$PATH" "$node" -p 'process.versions.node.split(".")[0]')" -ge 24 ]
+target=/usr/local/bin/hh
+if [ -e "$target" ] || [ -L "$target" ]; then
+  if [ -L "$target" ] || [ ! -f "$target" ] || ! grep -Fxq '# HookHub managed launcher' "$target"; then
+    echo '已有其他程序使用 /usr/local/bin/hh；未覆盖。' >&2
+    exit 1
+  fi
+  trust_path "$target"
+fi
 tmp=$(mktemp /usr/local/bin/.hookhub-hh.XXXXXXXX)
 trap 'rm -f -- "$tmp"' EXIT
 cat > "$tmp" <<EOF_LAUNCHER
 #!/bin/sh
+# HookHub managed launcher
 set -eu
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
@@ -45,5 +54,5 @@ fi
 exec /usr/bin/env -i PATH="\$PATH" TERM="\${TERM:-dumb}" SUDO_UID="\${SUDO_UID:-0}" LANG=C.UTF-8 "$node" "$app"
 EOF_LAUNCHER
 chmod 0755 "$tmp"
-mv -fT -- "$tmp" /usr/local/bin/hh
+mv -fT -- "$tmp" "$target"
 echo '已安装。现在直接输入 hh。'

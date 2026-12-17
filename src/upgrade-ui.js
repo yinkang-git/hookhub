@@ -70,6 +70,7 @@ export async function stageUpgrade(target) {
   adminPath(release,false);
   const previous=currentRevision(root);
   if (previous!==tools.split('/').at(-2)) throw new Error('当前已切换版本。请退出并重新打开 hh。');
+  if (target===previous) throw new Error('目标 SHA 已是当前版本，不会重复部署。');
   const verifier=Number(command('/usr/bin/id',['-u','hookhub-check']));
   const group=Number(command('/usr/bin/id',['-g','hookhub-check']));
   if (!Number.isSafeInteger(verifier) || verifier<=0 || !Number.isSafeInteger(group) || group<=0 ||
