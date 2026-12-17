@@ -5,14 +5,14 @@
 独立的 GitHub Webhook 转发中心。v0.1 只收取明确支持的事件、验签、持久化并向已注册的执行器交付结构化通知。示例执行器只打印信号类型并确认收件，不运行命令、不唤醒模型、不改 GitHub。收到通知不等于获得派工权限。
 
 - GitHub：可通过独立管理的 HTTPS 入口转发到 HookHub 的 `POST /webhooks/<repo-key>`，每仓库独立 secret。
-- 执行器：通过本地受控接口轮询；默认的公网 Nginx 入口不开放执行器接口。用独立 token 请求 `POST /v1/workers/<worker-id>/claim`；用 `POST /v1/workers/<worker-id>/ack` 确认。
+- 执行器：通过本地受控接口轮询；不对公网开放执行器接口。用独立 token 请求 `POST /v1/workers/<worker-id>/claim`；用 `POST /v1/workers/<worker-id>/ack` 确认。
 - 状态：SQLite，持久化精简事件；重复按仓库和投递 ID 或原始请求体摘要去重。短租约到期可重新领取，处理者应以信号 ID 幂等；不是只交付一次。多次失败进入 dead 状态。此版暂无队列管理 UI。
 - 只支持授权维护者按数字用户 ID 给开放 Issue 加就绪标签，以及已提交的开放 PR 修订型 Review 信号。Review 始终携带 `requiresHumanConfirmation`，此版没有授权开工能力；接真正执行器前须增加可信 GitHub 状态复核和独立人工授权。
 - 此版不托管 GitHub PAT，不提供 GitHub 写入、克隆、推送或执行命令；不要配置生产 Release hook。
 
 ## 本地验收
 
-Node.js 24 或以上，无第三方依赖：`npm test`。测试会启动本机 HTTP，使用模拟签名、临时 SQLite 和独立执行器身份。参考代理回归可通过 `NGINX_BIN=/path/to/nginx npm test` 显式运行；真实公网投递另行验收。
+Node.js 24 或以上，无第三方依赖：`npm test`。测试会启动本机 HTTP，使用模拟签名、临时 SQLite 和独立执行器身份。公网投递另行验收。
 
 在私有配置文件 `hub.json`（权限 0600）登记：
 
@@ -49,6 +49,6 @@ HOOKHUB_CONFIG="$PWD/hub.json" HOOKHUB_STATE="$PWD/state/hub.sqlite" npm start
 
 ## 按版本部署
 
-按[版本部署手册](deploy/RELEASES.md)准备隔离用户、systemd 和本地监听配置。部署只切换 HookHub、重启并校验运行 SHA，不需要 Nginx，不管理任何反向代理。
+按[版本部署手册](deploy/RELEASES.md)准备隔离用户、systemd 和本地监听配置。部署只切换 HookHub、重启并校验运行 SHA，不管理公网入口。
 
 若需要 GitHub 从公网投递，必须由服务器运维[独立配置 HTTPS 入口](deploy/PRODUCTION.md)，并单独测试真实投递。本机健康检查通过不代表已能从公网到达。

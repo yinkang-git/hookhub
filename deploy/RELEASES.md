@@ -43,8 +43,8 @@ sudo env HOOKHUB_DEPLOY_NODE="$NODE24" /bin/sh "$TOOLS/deploy/hookhub-release" r
 
 旧命令的可选位置端口仍作为一致性断言，不能覆盖 `service.env`。已有已验证的版本可直接部署或回滚；新版本必须显式附 bundle。所有动作共用锁。切换后只重启 HookHub，验证 systemd 活跃以及回环 `/healthz` 的准确运行 SHA；失败尝试恢复并验证旧版本，仍以失败退出。恢复失败时人工检查 `current`、日志与状态，不继续盲试其他版本。
 
-本工具不跨状态版本迁移、不主动清理旧目录，不读写旧 Nginx 片段或入口配置。公网投递验收另做。
+本工具不跨状态版本迁移、不主动清理旧目录，不读取或修改服务器已有的入口配置。公网投递验收另做。
 
 ## 发布
 
-通过完整测试（涉及 Nginx 则运行真实代理回归）后，经 PR 合入 `main`。在已审核的**实际合并提交**上创建与 `package.json` 一致的版本 tag；记录 tag 名和它解析到的完整 40 位 SHA。不要给 PR head 打发布 tag，也不要自动部署新 tag。
+通过完整测试后，经 PR 合入 `main`。在已审核的**实际合并提交**上创建与 `package.json` 一致的版本 tag；记录 tag 名和它解析到的完整 40 位 SHA。不要给 PR head 打发布 tag，也不要自动部署新 tag。

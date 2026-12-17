@@ -5,7 +5,7 @@
 ## 应用与入口
 
 - HookHub 默认在回环提供 HTTP。支持 `HOOKHUB_PORT` 和可选的 `HOOKHUB_WEBHOOK_BIND`。附加监听只提供 Webhook，不提供健康和执行器接口。Webhook 校验原始请求体的签名、仓库身份和投递去重；通知不是执行授权。
-- 对外 Webhook 必须经部署方管理的 HTTPS 入口，不支持直接将应用 HTTP 监听暴露在公网。入口原样透传正文与 `X-GitHub-Event`、`X-GitHub-Delivery`、`X-Hub-Signature-256`；限制请求体大小和请求频率。端口取值、TLS、限速、防火墙、DNS 与反代选型由部署方配置。应用不实现上述入口策略，不暴露健康或执行器接口给公网。`deploy/nginx/` 仅是参考片段，不被部署工具读取、生成或安装。
+- 对外 Webhook 必须经部署方管理的 HTTPS 入口，不支持直接将应用 HTTP 监听暴露在公网。入口原样透传正文与 `X-GitHub-Event`、`X-GitHub-Delivery`、`X-Hub-Signature-256`；限制请求体大小和请求频率。端口取值、TLS、限速、防火墙、DNS 与反代选型由部署方配置。应用不实现上述入口策略，不暴露健康或执行器接口给公网。
 - 执行器接口本版继续只在回环提供；跨主机绑定另行评估，不复用 Webhook 监听。
 
 ## 用户、资源、安全
