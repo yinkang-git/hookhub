@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { openStore } from './store.js';
 import { createHub } from './hub.js';
 import { webhookBind } from './settings.js';
+import { readRevision } from './revision.js';
 
 process.umask(0o077);
 const configPath = process.env.HOOKHUB_CONFIG ||
@@ -15,10 +16,11 @@ const info = statSync(configPath);
 if (!info.isFile() || (info.mode & 0o077)) throw new Error('Configuration must not be accessible to group or others');
 const config = (() => { try { return JSON.parse(readFileSync(configPath, 'utf8')); } catch { throw new Error('Invalid configuration JSON'); } })();
 const store = openStore(statePath);
+const revision = readRevision();
 const listeners = [];
 let closing = false;
 async function listen(address, webhookOnly = false) {
-  const server = createHub({ config, store, webhookOnly });
+  const server = createHub({ config, store, webhookOnly, revision });
   listeners.push(server);
   await new Promise((resolve, reject) => {
     server.once('error', reject);
