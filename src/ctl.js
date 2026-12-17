@@ -7,8 +7,10 @@ import { DatabaseSync } from 'node:sqlite';
 import { applyRegistry, MAX_REGISTRY_BYTES } from './runtime-registry.js';
 import { loadRegistry } from './hub.js';
 import { takeIssue } from './take-task.js';
+import { githubWebhookAdmin } from './github-webhook.js';
 
-const usage = `hookhubctl repo add <key> <github-repo-id> <maintainer-id> <https-origin> [ready-label]
+const usage = `hookhubctl repo add <key> <github-repo-id> <maintainer-id> <https-origin> [ready-label] [--github <owner/repo>]
+hookhubctl repo hook <key> <owner/repo> <https-origin>
 hookhubctl worker add <id> <repo-key>
 hookhubctl queue <repo-key> [issue:<number>|pr:<number>|delivery:<id>]
 hookhubctl task take <owner/repo> <absolute-task-dir> [ready-label]
@@ -119,19 +121,71 @@ function listQueue(repo, selector) {
   } finally { db.close(); }
 }
 
+async function readWebhookToken() {
+  if (process.stdin.isTTY) throw new Error('Pipe a one-time webhook-management token through stdin.');
+  const parts=[];
+  let size=0;
+  for await (const chunk of process.stdin) {
+    size+=chunk.length;
+    if (size>1024) throw new Error('Invalid webhook-management token input.');
+    parts.push(chunk);
+  }
+  return Buffer.concat(parts).toString('utf8').trim();
+}
+
+async function provisionWebhook(admin, entry, url, result) {
+  let webhook;
+  if (result.activation!=='active') {
+    webhook={status:'pending: activate the local registry before creating the hook'};
+  } else {
+    try { webhook=await admin.ensure({id:entry.id,secret:entry.secret,url}); }
+    catch (error) {
+      // The local registration is already saved. Give the operator a clear
+      // result and an idempotent retry instead of silently rolling it back.
+      process.exitCode=2;
+      webhook={status:'not confirmed',reason:error instanceof SyntaxError ?
+        'GitHub response could not be verified; check the repository before retrying.' : error.message};
+    }
+  }
+  return {...result,webhook};
+}
+
 async function run(args) {
   const [command,action,...values]=args;
   if (!command || (command==='--help' && !action)) { console.log(usage); return; }
   let result;
-  if (command==='repo' && action==='add' && values.length>=4 && values.length<=5) {
+  if (command==='repo' && action==='add') {
+    const position=values.indexOf('--github');
+    let remote;
+    if (position!==-1) {
+      if (position!==values.length-2 || !values[position+1]) throw new Error(usage);
+      [,remote]=values.splice(position);
+    }
+    if (values.length<4 || values.length>5) throw new Error(usage);
     const [key,rawId,rawMaintainer,origin,readyLabel='可开发']=values;
     if (!idPattern.test(key) || !readyLabel.trim()) throw new Error('Invalid repository key or ready label.');
     const id=decimal(rawId), maintainer=decimal(rawMaintainer), url=webhookURL(origin,key);
+    const admin=remote ? githubWebhookAdmin(remote,await readWebhookToken()) : null;
+    if (admin) await admin.verify(id);
     result=await changeConfig(config => {
       const secret=randomBytes(32).toString('hex');
       config.repositories.push({id,key,secret,readyLabel,maintainers:[maintainer]});
       return {repository:key,url,secret,events:['issues','pull_request_review']};
     },true);
+    if (admin) {
+      const {secret,...withoutSecret}=result;
+      result=await provisionWebhook(admin,{id,secret},url,withoutSecret);
+    }
+  } else if (command==='repo' && action==='hook' && values.length===3) {
+    const [key,remote,origin]=values;
+    if (!idPattern.test(key)) throw new Error('Invalid repository key.');
+    const url=webhookURL(origin,key);
+    checkConfigPath();
+    const entry=readConfig(false).repositories.find(r=>r.key===key);
+    if (!entry) throw new Error('Register this repository before creating its webhook.');
+    const admin=githubWebhookAdmin(remote,await readWebhookToken());
+    await admin.verify(entry.id);
+    result=await provisionWebhook(admin,entry,url,{repository:key,url,...await changeConfig()});
   } else if (command==='worker' && action==='add' && values.length===2) {
     const [id,repo]=values;
     result=await changeConfig(config => {

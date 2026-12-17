@@ -16,6 +16,21 @@ sudo "$NODE24" "$CTL" worker add "$WORKER_ID" "$REPO_KEY"
 - 两条命令会写入私有配置并尝试热更新。看见 `activation: active` 说明已经生效；`pending`（退出码 2）表示已保存但还未确认运行进程加载。不要再登记或重启服务；先检查服务状态，再用同一 CLI 的 `reload` 让它重新应用。首次安装还没启动服务时，先登记仓库，服务启动时会读取该配置。
 - 不覆盖既有 ID 或 Secret。一次只用一个编辑方式；手改私有配置时不要与 CLI 并行，改完由管理员执行 `reload`。
 
+### 可选：由 CLI 自动建 Webhook
+
+仓库尚未登记时，可给 `repo add` 附加 `--github owner/repo`。临时凭据只通过 stdin 交给操作员 CLI；用只授权目标仓库的细粒度 PAT 或安装令牌，授予 `Webhooks: Read and write`，不用授予代码写权限。不要把令牌保存在 Hub 配置中、作为命令参数或留在 worker 环境里。
+
+```bash
+read -rsp 'One-time GitHub webhook token: ' WEBHOOK_ADMIN_TOKEN; echo
+printf '%s' "$WEBHOOK_ADMIN_TOKEN" | sudo "$NODE24" "$CTL" repo add \
+  "$REPO_KEY" "$GITHUB_REPO_ID" "$MAINTAINER_ID" "$HTTPS_ORIGIN" --github "$GITHUB_OWNER_REPO"
+unset WEBHOOK_ADMIN_TOKEN
+```
+
+如果仓库已经登记，或者上一条命令只写好了本地配置，重试时使用 `repo hook <key> <owner/repo> <https-origin>`，仍用 stdin 传一次性凭据，不重复加仓库。命令先确认数字仓库 ID 和本地配置已热生效，再建 Hook，只订 Issues 与 Pull request reviews。已有同 URL 的 Hook 不改、不轮换 Secret、不重复创建；请用真实签名投递核对。如果现有 Hook 设置不一致，在 GitHub 手工处理。令牌用完即可撤销。
+
+公网入口仍由你管理。如果现有网关只转发某一个仓库路径，新仓库必须先独立放行；这条命令不改网关，也不会改已有的 Release Hook。
+
 ## 2. 远程领取公开仓库 Issue
 
 执行器不需要管理员 PAT。它需要 Node 24+、包含本 CLI 的 HookHub 源码、Worker Token，以及通往服务器回环接口的授权连接。同机用回环；不同机器可以由管理员授权 SSH 本地转发（保持 Worker HTTP 在回环，**不把它挂到公网入口**）：
