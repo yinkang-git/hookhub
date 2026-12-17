@@ -1,0 +1,28 @@
+[Unit]
+Description=HookHub Webhook relay
+After=network.target
+
+[Service]
+Type=simple
+User=hookhub
+Group=hookhub
+Slice=hookhub.slice
+WorkingDirectory=/opt/hookhub
+ExecStart=/usr/bin/node /opt/hookhub/src/main.js
+LoadCredential=hub.json:/etc/hookhub/hub.json
+StateDirectory=hookhub
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictSUIDSGID=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,10 @@
+[Unit]
+Description=Resource limits for the isolated HookHub service
+
+[Slice]
+CPUAccounting=yes
+MemoryAccounting=yes
+CPUQuota=50%
+MemoryHigh=128M
+MemoryMax=256M
+TasksMax=32
