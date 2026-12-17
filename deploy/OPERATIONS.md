@@ -18,6 +18,8 @@ sudo "$NODE24" "$CTL" worker add "$WORKER_ID" "$REPO_KEY"
 
 ### 可选：由 CLI 自动建 Webhook
 
+长期使用优先按[凭证管理手册](AUTH.md)一次性安装 GitHub App。App 已配置时，不需要重复输入短期凭据；命令只向明确目标仓库换临时令牌。下方 stdin 示例是尚未配置 App 时的兼容路径。
+
 仓库尚未登记时，可给 `repo add` 附加 `--github owner/repo`。临时凭据只通过 stdin 交给操作员 CLI；用只授权目标仓库的细粒度 PAT 或安装令牌，授予 `Webhooks: Read and write`，不用授予代码写权限。不要把令牌保存在 Hub 配置中、作为命令参数或留在 worker 环境里。
 
 ```bash

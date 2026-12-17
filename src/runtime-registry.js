@@ -3,7 +3,7 @@ import { closeSync, constants, fchownSync, fstatSync, openSync, readFileSync,
   renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { loadRegistry } from './hub.js';
+import { loadRegistry, rotationId } from './hub.js';
 
 export const MAX_REGISTRY_BYTES = 256 * 1024;
 const flags = constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK;
@@ -80,5 +80,28 @@ export async function applyRegistry(directory, bytes) {
       await sleep(250);
     }
     return 'pending: reload not confirmed';
+  } finally { closeSync(dir); }
+}
+
+export function recordRotationPing(directory,id) {
+  if (!rotationId.test(id)) throw new Error('Invalid rotation ID.');
+  try { writeFileSync(join(directory,'rotation-'+id),id+'\n',{mode:0o600,flag:'wx'}); }
+  catch (error) { if(error.code!=='EEXIST') throw error; }
+}
+
+export async function awaitRotationPing(directory,id,waitMs=8000) {
+  if (!rotationId.test(id) || !isAbsolute(directory)) throw new Error('Invalid rotation evidence path.');
+  const dir=openSync(directory,flags|constants.O_DIRECTORY);
+  try {
+    const owner=fstatSync(dir);
+    if (owner.mode&0o077) throw new Error('Runtime directory must be private.');
+    const evidence=join('/proc/self/fd/'+dir,'rotation-'+id);
+    const deadline=Date.now()+waitMs;
+    do {
+      try { return privateFile(evidence,owner.uid,33).toString('utf8')===id+'\n'; }
+      catch (error) { if (error.code!=='ENOENT') throw error; }
+      await sleep(250);
+    } while (Date.now()<deadline);
+    return false;
   } finally { closeSync(dir); }
 }

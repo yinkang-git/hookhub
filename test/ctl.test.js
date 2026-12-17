@@ -52,7 +52,7 @@ test('CLI creates private config, emits credentials once, and rejects duplicate 
   await assert.rejects(f.call('queue','demo'), /ENOENT/);
 });
 
-test('a running release reloads repositories and workers in place and queue queries do not change receipts', {timeout:15000},async t=>{
+test('a running release reloads repositories and workers in place and queue queries do not change receipts', {timeout:24000},async t=>{
   const f=fixture(t);
   const {data:original}=await f.run('repo','add','demo','42','123','https://hooks.example.test');
   mkdirSync(f.runtime,{mode:0o700});
@@ -72,7 +72,7 @@ test('a running release reloads repositories and workers in place and queue quer
   assert.match(start,/listening on loopback/);
   const send=async (repo,repoId,secret,delivery,type='issues')=>{
     const payload=type==='issues' ?
-      {repository:{id:repoId},action:'labeled',sender:{id:123},label:{name:'可开发'},issue:{number:8,state:'open'}} :
+      {repository:{id:repoId},action:'labeled',sender:{id:123},label:{name:'可开发'},issue:{number:8,state:'open',body:delivery}} :
       {repository:{id:repoId},action:'submitted',pull_request:{number:9,state:'open'},
         review:{id:24,state:'commented',commit_id:'a'.repeat(40)}};
     const body=JSON.stringify(payload);
@@ -104,5 +104,42 @@ test('a running release reloads repositories and workers in place and queue quer
   assert.equal((await f.run('reload')).data.activation,'active');
   assert.equal(main.pid,pid);
   assert.equal(main.exitCode,null);
+  assert.equal((await f.run('repo','pause','demo')).data.activation,'active');
+  assert.equal((await (await send('demo',42,original.secret,'paused')).json()).status,'queued');
+  assert.equal((await fetch(base+'/v1/workers/pi/claim',{method:'POST',headers})).status,204);
+  const {data:changed}=await f.run('worker','rotate','pi');
+  assert.equal(changed.activation,'active');
+  assert.equal((await fetch(base+'/v1/workers/pi/claim',{method:'POST',headers})).status,401);
+  const newAuth={authorization:'Bearer '+changed.token};
+  assert.equal((await f.run('repo','resume','demo')).data.activation,'active');
+  assert.equal((await fetch(base+'/v1/workers/pi/claim',{method:'POST',headers:newAuth})).status,200);
+  const formerHash=JSON.parse(readFileSync(f.config,'utf8')).workers[0].tokenHash;
+  assert.equal((await f.run('worker','revoke','pi')).data.activation,'active');
+  assert.equal((await fetch(base+'/v1/workers/pi/claim',{method:'POST',headers:newAuth})).status,401);
+  assert.notEqual(JSON.parse(readFileSync(f.config,'utf8')).workers[0].tokenHash,formerHash);
+  assert.equal((await f.run('auth','status')).data.workers[0].revoked,true);
+  const rotating=JSON.parse(readFileSync(f.config,'utf8'));
+  const other=rotating.repositories.find(r=>r.key==='other');
+  const next='f'.repeat(64), rotation='e'.repeat(32);
+  other.rotation={nextSecret:next,hookId:53,id:rotation};
+  writeFileSync(f.config,JSON.stringify(rotating));
+  assert.equal((await f.run('reload')).data.activation,'active');
+  async function ping(key,hookId) {
+    const body=JSON.stringify({hook_id:hookId,repository:{id:43}});
+    return fetch(base+'/webhooks/other',{method:'POST',body,headers:{
+      'x-github-event':'ping','x-github-delivery':'rotation-check',
+      'x-hub-signature-256':'sha256='+createHmac('sha256',key).update(body).digest('hex'),
+    }});
+  }
+  assert.equal((await ping(added.data.secret,53)).status,202);
+  assert.equal((await ping(next,99)).status,202);
+  assert.throws(()=>statSync(join(f.runtime,'rotation-'+rotation)),{code:'ENOENT'});
+  assert.equal((await ping(next,53)).status,202);
+  assert.equal(readFileSync(join(f.runtime,'rotation-'+rotation),'utf8').trim(),rotation);
+  other.secret=next;delete other.rotation;
+  writeFileSync(f.config,JSON.stringify(rotating));
+  assert.equal((await f.run('reload')).data.activation,'active');
+  assert.equal((await ping(added.data.secret,53)).status,401);
+  assert.equal((await ping(next,53)).status,202);
   assert.equal((await (await fetch(base+'/healthz')).json()).ok,true);
 });

@@ -4,20 +4,28 @@ import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFi
   realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, normalize } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { applyRegistry, MAX_REGISTRY_BYTES } from './runtime-registry.js';
+import { applyRegistry, awaitRotationPing, MAX_REGISTRY_BYTES } from './runtime-registry.js';
 import { loadRegistry } from './hub.js';
 import { takeIssue } from './take-task.js';
 import { githubWebhookAdmin } from './github-webhook.js';
+import { installationToken, loadAppCredential, saveAppCredential, verifyAppIdentity } from './github-app.js';
+import { rotateWebhook } from './rotate-webhook.js';
 
 const usage = `hookhubctl repo add <key> <github-repo-id> <maintainer-id> <https-origin> [ready-label] [--github <owner/repo>]
 hookhubctl repo hook <key> <owner/repo> <https-origin>
+hookhubctl repo rotate <key> <owner/repo> <https-origin>
+hookhubctl repo pause|resume <key>
 hookhubctl worker add <id> <repo-key>
+hookhubctl worker rotate|revoke <id>
+hookhubctl auth app-set <numeric-app-id>
+hookhubctl auth status
 hookhubctl queue <repo-key> [issue:<number>|pr:<number>|delivery:<id>]
 hookhubctl task take <owner/repo> <absolute-task-dir> [ready-label]
 hookhubctl reload`;
 const idPattern = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const uid = process.getuid?.();
 const configPath = process.env.HOOKHUB_CONFIG || '/etc/hookhub/hub.json';
+const appPath = join(dirname(configPath),'github-app.cred');
 const statePath = process.env.HOOKHUB_STATE || '/var/lib/hookhub/hub.sqlite';
 const runtime = process.env.HOOKHUB_CTL_RUNTIME || '/run/hookhub';
 
@@ -59,28 +67,36 @@ function serialize(config) {
   return bytes;
 }
 
-async function changeConfig(change, create=false) {
+async function withConfigLock(create, run) {
   checkConfigPath();
   const lock=configPath+'.lock';
-  // Fail if another editor is active. Keep the lock through the reload so
-  // two invocations cannot apply fresh registries in reverse order.
+  // Hold this through hot reloads and remote rotation, preventing a stale
+  // invocation from overwriting a newer locally approved secret.
   mkdirSync(lock,{mode:0o700});
   try {
     const config=readConfig(create);
+    const activate=async (save=true)=>{
+      loadRegistry(config);
+      const bytes=serialize(config);
+      if (save) {
+        const next=join(lock,'hub.json');
+        writeFileSync(next,bytes,{mode:0o600,flag:'wx'});
+        renameSync(next,configPath);
+      }
+      try { return await applyRegistry(runtime,bytes); }
+      catch { return 'pending: reload not confirmed'; }
+    };
+    return await run(config,activate);
+  } finally { rmSync(lock,{recursive:true,force:true}); }
+}
+
+async function changeConfig(change,create=false) {
+  return withConfigLock(create,async (config,activate)=>{
     const result=change?.(config) ?? {};
-    loadRegistry(config);
-    const bytes=serialize(config);
-    if (change) {
-      const next=join(lock,'hub.json');
-      writeFileSync(next,bytes,{mode:0o600,flag:'wx'});
-      renameSync(next,configPath);
-    }
-    let activation;
-    try { activation=await applyRegistry(runtime,bytes); }
-    catch { activation='pending: reload not confirmed'; }
+    const activation=await activate(Boolean(change));
     if (activation!=='active') process.exitCode=2;
     return {...result,activation};
-  } finally { rmSync(lock,{recursive:true,force:true}); }
+  });
 }
 
 function webhookURL(origin,key) {
@@ -121,16 +137,30 @@ function listQueue(repo, selector) {
   } finally { db.close(); }
 }
 
-async function readWebhookToken() {
-  if (process.stdin.isTTY) throw new Error('Pipe a one-time webhook-management token through stdin.');
+async function readCredential(max, label) {
+  if (process.stdin.isTTY) throw new Error('Pipe '+label+' through stdin.');
   const parts=[];
   let size=0;
   for await (const chunk of process.stdin) {
     size+=chunk.length;
-    if (size>1024) throw new Error('Invalid webhook-management token input.');
+    if (size>max) throw new Error('Credential input is too large.');
     parts.push(chunk);
   }
   return Buffer.concat(parts).toString('utf8').trim();
+}
+
+async function remoteAdmin(name, id) {
+  checkConfigPath();
+  const app=uid===0 ? loadAppCredential(appPath) : null;
+  const token=app ? await installationToken(app,name,id) :
+    await readCredential(1024,'a one-time webhook-management token');
+  return githubWebhookAdmin(name,token);
+}
+
+function registered(config,key) {
+  const entry=config.repositories.find(r=>r.key===key);
+  if (!entry) throw new Error('Register this repository first.');
+  return entry;
 }
 
 async function provisionWebhook(admin, entry, url, result) {
@@ -165,7 +195,7 @@ async function run(args) {
     const [key,rawId,rawMaintainer,origin,readyLabel='可开发']=values;
     if (!idPattern.test(key) || !readyLabel.trim()) throw new Error('Invalid repository key or ready label.');
     const id=decimal(rawId), maintainer=decimal(rawMaintainer), url=webhookURL(origin,key);
-    const admin=remote ? githubWebhookAdmin(remote,await readWebhookToken()) : null;
+    const admin=remote ? await remoteAdmin(remote,id) : null;
     if (admin) await admin.verify(id);
     result=await changeConfig(config => {
       const secret=randomBytes(32).toString('hex');
@@ -181,11 +211,59 @@ async function run(args) {
     if (!idPattern.test(key)) throw new Error('Invalid repository key.');
     const url=webhookURL(origin,key);
     checkConfigPath();
-    const entry=readConfig(false).repositories.find(r=>r.key===key);
-    if (!entry) throw new Error('Register this repository before creating its webhook.');
-    const admin=githubWebhookAdmin(remote,await readWebhookToken());
+    const entry=registered(readConfig(false),key);
+    const admin=await remoteAdmin(remote,entry.id);
     await admin.verify(entry.id);
     result=await provisionWebhook(admin,entry,url,{repository:key,url,...await changeConfig()});
+  } else if (command==='repo' && action==='rotate' && values.length===3) {
+    const [key,remote,origin]=values;
+    if (!idPattern.test(key)) throw new Error('Invalid repository key.');
+    const url=webhookURL(origin,key);
+    result=await withConfigLock(false,async (config,activate)=>{
+      const entry=registered(config,key);
+      const admin=await remoteAdmin(remote,entry.id);
+      return rotateWebhook(entry,url,{admin,activate,verifyPing:id=>awaitRotationPing(runtime,id)});
+    });
+    if (result.status!=='rotated') process.exitCode=2;
+  } else if (command==='repo' && ['pause','resume'].includes(action) && values.length===1) {
+    const [key]=values;
+    result=await changeConfig(config=>{
+      const entry=registered(config,key);
+      entry.paused=action==='pause';
+      return {repository:key,paused:entry.paused};
+    });
+  } else if (command==='auth' && action==='app-set' && values.length===1) {
+    if (uid!==0) throw new Error('Only the server administrator can install the GitHub App credential.');
+    checkConfigPath();
+    const appId=decimal(values[0]);
+    const pem=await readCredential(64*1024,'the GitHub App PEM');
+    await verifyAppIdentity(appId,pem);
+    saveAppCredential(appPath,appId,pem);
+    result={githubAppId:appId,encrypted:true};
+  } else if (command==='auth' && action==='status' && !values.length) {
+    checkConfigPath();
+    const config=readConfig(false);
+    const app=uid===0 ? loadAppCredential(appPath) : null;
+    result={githubAppId:app?.appId??null,
+      repositories:config.repositories.map(r=>({key:r.key,id:r.id,paused:Boolean(r.paused),rotationPending:Boolean(r.rotation)})),
+      workers:config.workers.map(w=>({id:w.id,repository:w.repo,revoked:Boolean(w.revoked)}))};
+  } else if (command==='worker' && ['rotate','revoke'].includes(action) && values.length===1) {
+    const [id]=values;
+    result=await changeConfig(config=>{
+      const worker=config.workers.find(w=>w.id===id);
+      if (!worker) throw new Error('No such worker.');
+      if (action==='revoke') {
+        // Destroy the old verifier too, so rollback to a version that
+        // predates revoked=true cannot revive the original token.
+        worker.tokenHash=createHash('sha256').update(randomBytes(32)).digest('hex');
+        worker.revoked=true;
+        return {worker:id,repository:worker.repo,revoked:true};
+      }
+      if (worker.revoked) throw new Error('Use a new worker ID to enroll a revoked device again.');
+      const token=randomBytes(32).toString('hex');
+      worker.tokenHash=createHash('sha256').update(token).digest('hex');
+      return {worker:id,repository:worker.repo,token};
+    });
   } else if (command==='worker' && action==='add' && values.length===2) {
     const [id,repo]=values;
     result=await changeConfig(config => {
