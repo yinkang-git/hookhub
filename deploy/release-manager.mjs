@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { activate, assertSHA, currentRevision, validateRelease } from './release-core.mjs';
 import { STATE_FORMAT } from '../src/revision.js';
+import { productionIngress } from './ingress.mjs';
 
 const ROOT = '/opt/hookhub';
 const RELEASES = join(ROOT, 'releases');
@@ -88,6 +89,32 @@ function stage(sha) {
   }
 }
 
+function readIngress() {
+  const path='/etc/hookhub/ingress.json';
+  trusted('/etc/hookhub',true);
+  trusted(path,false);
+  if((lstatSync(path).mode&0o077)!==0) throw new Error('ingress.json must be root-only (0600).');
+  try { return JSON.parse(readFileSync(path,'utf8')); }
+  catch { throw new Error('Invalid ingress.json'); }
+}
+
+function runNginx(bin,args) {
+  const r=spawnSync(bin,args,{env:BASE_ENV,timeout:15_000,encoding:'utf8',maxBuffer:8*1024*1024});
+  if (r.error||r.status!==0||(/nginx/.test(args.join(' ')) && /conflicting server name/i.test(r.stderr??'')))
+    throw new Error('Nginx or Docker command failed. Verify the target container and its configuration on the host.');
+  return r.stdout;
+}
+
+function probeUpstream(container,ip,port,key,sha) {
+  const r=spawnSync('/usr/bin/docker',['exec',container,'wget','-S','-O','/dev/null','-T','4',
+    '--post-data={}','http://'+ip+':'+port+'/webhooks/'+key],
+    {env:BASE_ENV,timeout:6000,encoding:'utf8',maxBuffer:65536});
+  const headers=r.stderr??'';
+  if (r.error || !/HTTP\/1\.[01] 401\b/.test(headers) ||
+      (sha && !new RegExp('^\\s*x-hookhub-revision:\\s*'+sha+'\\s*$','im').test(headers)))
+    throw new Error('The Nginx container must reach the HookHub webhook upstream (wget with POST support required).');
+}
+
 async function waitHealthy(sha,port) {
   const deadline=Date.now()+20_000;
   do {
@@ -127,14 +154,16 @@ try {
     const previous=currentRevision(ROOT);
     if (previous) ensureInstalled(previous);
     if (action==='rollback' && !previous) throw new Error('No versioned current; use the documented one-time migration recovery.');
-    if (action==='deploy') stage(sha);
-    else ensureInstalled(sha);
-    const result=await activate({root:ROOT,target:sha,
+    const candidate=action==='deploy'?stage(sha):ensureInstalled(sha);
+    if (readFileSync(join(candidate,'deploy','ingress-format'),'utf8').trim()!=='1')
+      throw new Error('This version does not support the production HTTPS deployment protocol.');
+    const ingress=await productionIngress({docker:'/usr/bin/docker',run:runNginx,probeUpstream,config:readIngress(),port,verifyExisting:Boolean(previous)});
+    const result=await activate({root:ROOT,target:sha,ingress,
       restart:()=>run('/usr/bin/systemctl',['restart',SERVICE]),
       stop:()=>run('/usr/bin/systemctl',['stop',SERVICE]),
       waitHealthy:revision=>waitHealthy(revision,port),
     });
-    console.log('%s healthy at %s (previous: %s)',SERVICE,result.current,result.previous??'none');
+    console.log('%s verified on loopback and public HTTPS at %s (previous: %s)',SERVICE,result.current,result.previous??'none');
   }
 } catch (error) {
   console.error(error.message);

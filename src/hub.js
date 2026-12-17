@@ -105,7 +105,11 @@ export function createHub({ config, store, webhookOnly = false, revision = null 
       }
       throw fail(404);
     } catch (error) {
-      if (!res.destroyed && !res.headersSent) send(res, error.status ?? 503, errorBody, true);
+      if (!res.destroyed && !res.headersSent) {
+        if (revision && error.status===401 && req.method==='POST' && req.url.startsWith('/webhooks/'))
+          res.setHeader('X-HookHub-Revision',revision);
+        send(res, error.status ?? 503, errorBody, true);
+      }
     }
   });
   return server;

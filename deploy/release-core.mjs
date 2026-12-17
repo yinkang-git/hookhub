@@ -42,25 +42,34 @@ function point(root, sha) {
   } finally { rmSync(scratch,{recursive:true,force:true}); }
 }
 
-export async function activate({ root, target, restart, waitHealthy, stop }) {
+export async function activate({ root, target, restart, waitHealthy, stop, ingress }) {
   validateRelease(root, target);
   const previous = currentRevision(root);
-  point(root, target);
+  let switched=false;
   try {
+    if (ingress?.prepare) await ingress.prepare();
+    point(root,target);
+    switched=true;
     await restart();
     await waitHealthy(target);
+    if (ingress) await ingress.apply(target);
     return { current:target, previous };
   } catch (error) {
+    const failures=[];
     try {
-      point(root, previous);
-      if (previous === null) await stop();
-      else {
-        await restart();
-        await waitHealthy(previous);
+      if (switched) {
+        point(root, previous);
+        if (previous === null) await stop();
+        else {
+          await restart();
+          await waitHealthy(previous);
+        }
       }
-    } catch (recovery) {
-      throw new Error('Activation failed and recovery was not verified; inspect the HookHub unit and current pointer.', {cause: recovery});
-    }
+    } catch (e) { failures.push(e); }
+    try { if (ingress) await ingress.restore(previous); } catch (e) { failures.push(e); }
+    if(failures.length)
+      throw new Error('Activation failed and recovery was not verified; inspect HookHub, current and Nginx.',{cause:failures[0]});
+    if (!switched) throw new Error('Preflight failed; HookHub was not restarted or switched.',{cause:error});
     throw new Error(previous ? 'Activation failed; previous revision was restored and verified: ' + previous :
       'Initial activation failed; removed current and stopped HookHub. Restore the legacy unit manually if migrating.', {cause:error});
   }

@@ -53,6 +53,10 @@ HOOKHUB_CONFIG="$PWD/hub.json" HOOKHUB_STATE="$PWD/state/hub.sqlite" npm start
 4. 验收：ping 成功；加就绪标签产生一条信号；重投不重复；错误身份不能领；Review 只产生待人工确认信号，不触发代码执行。保存脱敏交付记录；未达到全部边界前不接 Yip。
 5. 回退：停用 eBoy 的测试 Hook，停止专用服务。保留私有状态库供核对，不动既有生产服务。
 
-## 容器化 Nginx 接入 eBoy
+## 正式公网部署
+
+正式部署必须通过容器 Nginx。请使用 [正式部署手册](deploy/PRODUCTION.md)，把域名、证书和内部地址留在服务器本地配置。
+
+## 容器化 Nginx 接入 eBoy（历史验收资料）
 
 公网接入与服务器本地部署分开执行。参考 [Nginx 配置模板与 eBoy 真实验收](deploy/nginx/README.md)。仓库只提供配置片段，不自动修改现有站点、启动真实 Agent 或启用 GitHub Webhook。

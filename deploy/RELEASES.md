@@ -1,5 +1,7 @@
 # 按提交部署与回滚
 
+正式上线仍必须配置 Nginx，请先看 [正式部署手册](PRODUCTION.md)。本文保留原版本目录迁移与回滚约定。
+
 这套脚本由维护者手动执行，不监听 GitHub，不自动拉取最新代码。只接受完整的小写 40 位 SHA，且提交必须在 `origin/main` 的第一父链上（合并提交或 squash 后提交均可；不直接部署 PR head）。不要在服务器用 `git pull` 修改正在运行的目录。
 
 ## 目录与权限
@@ -8,7 +10,7 @@
 - `/opt/hookhub/current`：相对软链接 `releases/<sha>`。同一个文件系统内用原子 rename 切换，`flock` 防止同时部署。
 - `/etc/hookhub/`：原有私密配置、凭据和可选的 `service.env`，部署脚本不写。
 - `/var/lib/hookhub/`：原有 SQLite 状态，部署/回滚不复制、不恢复、不清理数据库。
-- `/opt/hookhub-tools/<审核过的工具版本>/`：root 持有的工具快照，至少保留 `deploy/hookhub-release`、`deploy/release-manager.mjs`、`deploy/release-core.mjs` 和 `src/revision.js` 的相对目录。禁止从开发账号可写的 checkout 以 root 运行脚本。
+- `/opt/hookhub-tools/<审核过的工具版本>/`：root 持有的工具快照，保留已审核源码的完整目录结构，包含部署工具与 Nginx 模板。禁止从开发账号可写的 checkout 以 root 运行脚本。
 
 `hookhub.service` 仍由系统级 systemd 管理，以专用 Linux 用户 `hookhub` 运行并保留原 slice。另建无登录验证用户和同名组 `hookhub-check`，不加其他组、不给 sudo、不给容器权限或任何生产凭据和状态读取权限。版本测试以这个身份在独立临时目录运行；不以 root 或服务用户执行测试。
 
