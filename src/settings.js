@@ -1,5 +1,15 @@
 import { isIPv4 } from 'node:net';
 
+export const LOOPBACK = '127.0.0.1';
+export const DEFAULT_PORT = 3192;
+
+export function listenerPort(value = DEFAULT_PORT) {
+  const decimal = typeof value === 'string' || typeof value === 'number';
+  if (!decimal || !/^[1-9][0-9]{3,4}$/.test(String(value)) || Number(value)<1024 || Number(value)>65535)
+    throw new Error('HookHub port must be a decimal integer from 1024 to 65535.');
+  return Number(value);
+}
+
 // A second, webhook-only listener is opt-in. Disallow wildcard, public IP,
 // DNS names, and other address families instead of silently broadening access.
 export function webhookBind(value) {
@@ -9,4 +19,8 @@ export function webhookBind(value) {
     if (a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)) return value;
   }
   throw new Error('HOOKHUB_WEBHOOK_BIND must be a specific RFC 1918 IPv4 address or empty');
+}
+
+export function listenerSettings(env) {
+  return {port:listenerPort(env.HOOKHUB_PORT || undefined), webhookAddress:webhookBind(env.HOOKHUB_WEBHOOK_BIND)};
 }
