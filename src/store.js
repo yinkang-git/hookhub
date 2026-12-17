@@ -19,8 +19,9 @@ export function openStore(filename, { leaseMs = 60_000, maxAttempts = 5, now = D
   const put = db.prepare('INSERT OR IGNORE INTO signals(repo,delivery,digest,signal,available_at) VALUES (?,?,?,?,?)');
   const finishExpired = db.prepare("UPDATE signals SET state='dead', outcome='expired-retry-limit' WHERE repo=? AND state='leased' AND expires_at<=? AND attempts>=?");
   const take = db.prepare(`UPDATE signals SET state='leased', worker=?, lease=?, expires_at=?, attempts=attempts+1, outcome=NULL
-    WHERE id=(SELECT id FROM signals WHERE repo=? AND attempts<? AND
-      ((state='queued' AND available_at<=?) OR (state='leased' AND expires_at<=?)) ORDER BY id LIMIT 1)
+    WHERE id=(SELECT id FROM signals WHERE repo=? AND attempts<?
+      AND (? IS NULL OR json_extract(signal,'$.kind')=?)
+      AND ((state='queued' AND available_at<=?) OR (state='leased' AND expires_at<=?)) ORDER BY id LIMIT 1)
     RETURNING id, signal, attempts, expires_at`);
   const lookup = db.prepare('SELECT state,worker,lease,expires_at,attempts,outcome FROM signals WHERE repo=? AND id=?');
   const finish = db.prepare('UPDATE signals SET state=?,outcome=?,available_at=?,expires_at=NULL WHERE repo=? AND id=?');
@@ -33,11 +34,11 @@ export function openStore(filename, { leaseMs = 60_000, maxAttempts = 5, now = D
     enqueue(repo, delivery, digest, signal) {
       return put.run(repo, delivery, digest, JSON.stringify(signal), now()).changes === 1;
     },
-    claim(repo, worker) {
+    claim(repo, worker, kind=null) {
       return transaction(() => {
         const time = now(), lease = randomUUID();
         finishExpired.run(repo, time, maxAttempts);
-        const row = take.get(worker, lease, time + leaseMs, repo, maxAttempts, time, time);
+        const row = take.get(worker, lease, time + leaseMs, repo, maxAttempts, kind, kind, time, time);
         return row ? { id: row.id, lease, expiresAt: row.expires_at, attempt: row.attempts, signal: JSON.parse(row.signal) } : null;
       });
     },

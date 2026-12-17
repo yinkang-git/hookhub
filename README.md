@@ -2,13 +2,17 @@
 
 部署与开发以 [HookHub 契约 v2](deploy/CONTRACT.md) 为准。
 
-独立的 GitHub Webhook 转发中心。v0.1 只收取明确支持的事件、验签、持久化并向已注册的执行器交付结构化通知。示例执行器只打印信号类型并确认收件，不运行命令、不唤醒模型、不改 GitHub。收到通知不等于获得派工权限。
+独立的 GitHub Webhook 转发中心。只收取明确支持的事件、验签、持久化并向已注册的执行器交付结构化通知。示例执行器只打印信号类型并确认收件，不运行命令、不唤醒模型、不改 GitHub。收到通知不等于获得派工权限。
 
 - GitHub：可通过独立管理的 HTTPS 入口转发到 HookHub 的 `POST /webhooks/<repo-key>`，每仓库独立 secret。
 - 执行器：通过本地受控接口轮询；不对公网开放执行器接口。用独立 token 请求 `POST /v1/workers/<worker-id>/claim`；用 `POST /v1/workers/<worker-id>/ack` 确认。
-- 状态：SQLite，持久化精简事件；重复按仓库和投递 ID 或原始请求体摘要去重。短租约到期可重新领取，处理者应以信号 ID 幂等；不是只交付一次。多次失败进入 dead 状态。此版暂无队列管理 UI。
+- 状态：SQLite，持久化精简事件；重复按仓库和投递 ID 或原始请求体摘要去重。短租约到期可重新领取，处理者应以信号 ID 幂等；不是只交付一次。多次失败进入 dead 状态。使用本地 CLI 查询队列，无管理网页。
 - 只支持授权维护者按数字用户 ID 给开放 Issue 加就绪标签，以及已提交的开放 PR 修订型 Review 信号。Review 始终携带 `requiresHumanConfirmation`，此版没有授权开工能力；接真正执行器前须增加可信 GitHub 状态复核和独立人工授权。
 - 此版不托管 GitHub PAT，不提供 GitHub 写入、克隆、推送或执行命令；不要配置生产 Release hook。
+
+## 最小命令行
+
+见 [hookhubctl 操作手册](deploy/OPERATIONS.md)：登记仓库和执行器、无重启生效、查询队列，以及远程执行器领取并复核一条公开仓库 Issue。第三方代理与 GitHub Hook 设置仍由部署方管理。
 
 ## 本地验收
 

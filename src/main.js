@@ -1,9 +1,10 @@
 import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { openStore } from './store.js';
-import { createHub } from './hub.js';
+import { createHub, loadRegistry } from './hub.js';
 import { LOOPBACK, listenerSettings } from './settings.js';
 import { readRevision } from './revision.js';
+import { watchRegistry } from './runtime-registry.js';
 
 process.umask(0o077);
 const configPath = process.env.HOOKHUB_CONFIG ||
@@ -13,13 +14,14 @@ const {port,webhookAddress:extraBind} = listenerSettings(process.env);
 if (!configPath || !statePath) throw new Error('Configure the hub and state path');
 const info = statSync(configPath);
 if (!info.isFile() || (info.mode & 0o077)) throw new Error('Configuration must not be accessible to group or others');
-const config = (() => { try { return JSON.parse(readFileSync(configPath, 'utf8')); } catch { throw new Error('Invalid configuration JSON'); } })();
+let registry = loadRegistry((() => { try { return JSON.parse(readFileSync(configPath, 'utf8')); } catch { throw new Error('Invalid configuration JSON'); } })());
 const store = openStore(statePath);
 const revision = readRevision();
 const listeners = [];
 let closing = false;
+let stopWatching;
 async function listen(address, webhookOnly = false) {
-  const server = createHub({ config, store, webhookOnly, revision });
+  const server = createHub({ registry:() => registry, store, webhookOnly, revision });
   listeners.push(server);
   await new Promise((resolve, reject) => {
     server.once('error', reject);
@@ -29,6 +31,7 @@ async function listen(address, webhookOnly = false) {
 async function close() {
   if (closing) return;
   closing = true;
+  stopWatching?.();
   await Promise.all(listeners.map(server => new Promise(resolve => {
     server.close(resolve);
     server.closeIdleConnections();
@@ -38,6 +41,9 @@ async function close() {
 try {
   await listen(LOOPBACK);
   if (extraBind) await listen(extraBind, true);
+  if (process.env.RUNTIME_DIRECTORY) {
+    stopWatching=watchRegistry(process.env.RUNTIME_DIRECTORY, next => { registry=next; });
+  }
 } catch (error) {
   console.error('HookHub failed to listen (%s)', error.code ?? 'listen-error');
   await close();
