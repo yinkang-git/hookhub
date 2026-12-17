@@ -82,7 +82,7 @@ export async function verifyAppIdentity(appId,pem,{fetcher=fetch,clock=Date.now}
 
 export async function installationToken(app,repository,repositoryId,{fetcher=fetch,clock=Date.now}={}) {
   assertGithubRepository(repository);
-  if (!validId(repositoryId)) throw new Error('Invalid target GitHub repository ID.');
+  if (repositoryId!==null && !validId(repositoryId)) throw new Error('Invalid target GitHub repository ID.');
   const now=Math.floor(clock()/1000),jwt=appJWT(app,now);
   async function api(path,body) {
     const response=await fetcher(new URL(path,'https://api.github.com'),{
@@ -99,14 +99,16 @@ export async function installationToken(app,repository,repositoryId,{fetcher=fet
       installation.suspended_at || !webhookOnly(installation.permissions))
     throw new Error('Install a GitHub App with Webhooks write access on the selected repository.');
   const access=await api('/app/installations/'+installation.id+'/access_tokens',{
-    repository_ids:[repositoryId],permissions:{webhooks:'write'},
+    ...(repositoryId===null?{repositories:[repository.split('/')[1]]}:{repository_ids:[repositoryId]}),
+    permissions:{webhooks:'write'},
   });
   const expiry=Date.parse(access.expires_at)/1000;
   if (!/^[A-Za-z0-9_]{15,512}$/.test(access.token) || !webhookOnly(access.permissions) ||
       !Number.isFinite(expiry) || expiry<=now || expiry>now+3660)
     throw new Error('GitHub did not return the expected short-lived webhook-only token.');
   if (access.repositories && (!Array.isArray(access.repositories) || access.repositories.length!==1 ||
-      access.repositories[0].id!==repositoryId))
+      (repositoryId===null ? access.repositories[0]?.full_name?.toLowerCase()!==repository.toLowerCase() :
+        access.repositories[0]?.id!==repositoryId)))
     throw new Error('GitHub did not scope the token to the requested repository.');
   return access.token;
 }

@@ -8,12 +8,20 @@ export function releaseArgs(args) {
     throw new Error('Usage: hookhub-release prepare|deploy|rollback <full-sha> [expected-port] [--bundle <absolute-path> --main-sha <verified-main-sha>]');
   const sha=assertSHA(input);
   const expectedPort=rest.length && !rest[0].startsWith('--') ? listenerPort(rest.shift()) : undefined;
-  if (!rest.length) return {action,sha,expectedPort,source:null};
+  let expectedCurrent;
+  const guard=rest.indexOf('--expected-current');
+  if (guard!==-1) {
+    if (action!=='deploy' || guard!==rest.length-2) throw new Error('Invalid --expected-current for deploy.');
+    expectedCurrent=assertSHA(rest[guard+1]);
+    rest.splice(guard);
+  }
+  const options={action,sha,expectedPort,...(expectedCurrent?{expectedCurrent}:{})};
+  if (!rest.length) return {...options,source:null};
   const [bundleFlag,bundle,mainFlag,main]=rest;
   if (action==='rollback' || rest.length!==4 || bundleFlag!=='--bundle' || mainFlag!=='--main-sha' ||
       !isAbsolute(bundle??'') || normalize(bundle)!==bundle)
     throw new Error('Only prepare or deploy accepts --bundle <absolute-path> --main-sha <verified-main-sha>.');
-  return {action,sha,expectedPort,source:{bundle,main:assertSHA(main)}};
+  return {...options,source:{bundle,main:assertSHA(main)}};
 }
 
 export function importApprovedSource(git, source, sha) {

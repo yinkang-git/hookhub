@@ -10,6 +10,10 @@
 - 只支持授权维护者按数字用户 ID 给开放 Issue 加就绪标签，以及已提交的开放 PR 修订型 Review 信号。Review 始终携带 `requiresHumanConfirmation`，此版没有授权开工能力；接真正执行器前须增加可信 GitHub 状态复核和独立人工授权。
 - 常驻服务不保存 GitHub 写凭据，不负责克隆、推送或执行命令。操作员 CLI 可单独管理开发 Webhook，不要用它改生产 Release Hook。
 
+## 日常操作：输入 `hh`
+
+Linux 服务器首次升级到含 `hh` 的版本后，按[中文快速开始](deploy/QUICKSTART.md)安装入口一次。日常用中文菜单添加仓库、管理执行器、查队列或按 SHA 升级，不需要手拼管理命令。
+
 ## 最小命令行
 
 见 [hookhubctl 操作手册](deploy/OPERATIONS.md)：登记仓库和执行器、无重启生效、查询队列，以及远程执行器领取并复核一条公开仓库 Issue。第三方代理由部署方管理。GitHub App 授权、Hook 和 Worker 的日常管理见[凭证手册](deploy/AUTH.md)。
