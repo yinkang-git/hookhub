@@ -4,7 +4,7 @@ import { openStore } from './store.js';
 import { createHub, loadRegistry } from './hub.js';
 import { LOOPBACK, listenerSettings } from './settings.js';
 import { readRevision } from './revision.js';
-import { watchRegistry } from './runtime-registry.js';
+import { recordRotationPing, watchRegistry } from './runtime-registry.js';
 
 process.umask(0o077);
 const configPath = process.env.HOOKHUB_CONFIG ||
@@ -21,7 +21,9 @@ const listeners = [];
 let closing = false;
 let stopWatching;
 async function listen(address, webhookOnly = false) {
-  const server = createHub({ registry:() => registry, store, webhookOnly, revision });
+  const server = createHub({ registry:() => registry, store, webhookOnly, revision,
+    onRotationPing:process.env.RUNTIME_DIRECTORY ?
+      id=>recordRotationPing(process.env.RUNTIME_DIRECTORY,id) : undefined });
   listeners.push(server);
   await new Promise((resolve, reject) => {
     server.once('error', reject);

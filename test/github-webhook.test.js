@@ -57,3 +57,22 @@ test('GitHub errors and input checks do not expose credentials or allow alternat
   assert.throws(()=>githubWebhookAdmin('https://example.test/path',token),/explicit GitHub/);
   assert.throws(()=>githubWebhookAdmin(repo,'not a token'),/one-time/);
 });
+
+test('rotation only patches the exact Hook ID and requests a ping on that same Hook',async()=>{
+  const calls=[];
+  const admin=githubWebhookAdmin(repo,token,async(url,options)=>{
+    calls.push([url.pathname,options.method,options.body?JSON.parse(options.body):null]);
+    if (url.pathname==='/repos/'+repo) return Response.json({id:42,full_name:repo});
+    if (url.pathname==='/repos/'+repo+'/hooks') return Response.json([correct]);
+    if (options.method==='PATCH') return Response.json({id:25});
+    return new Response(null,{status:204});
+  });
+  await assert.rejects(admin.rotate({...entry,hookId:26}),/changed/);
+  assert.ok(calls.every(([,method])=>method==='GET'));
+  calls.length=0;
+  await admin.rotate({...entry,hookId:25});
+  assert.deepEqual(calls.slice(-2),[
+    ['/repos/owner/example/hooks/25/config','PATCH',{secret}],
+    ['/repos/owner/example/hooks/25/pings','POST',null],
+  ]);
+});
