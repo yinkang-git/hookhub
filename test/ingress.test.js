@@ -7,7 +7,7 @@ import { once } from 'node:events';
 import { createHub } from '../src/hub.js';
 import { openStore } from '../src/store.js';
 import { activate,currentRevision } from '../deploy/release-core.mjs';
-import { renderSite,swapManaged,publicProbeMatches } from '../deploy/ingress.mjs';
+import { renderSite,swapManaged,publicProbeMatches,containerProbeMatches } from '../deploy/ingress.mjs';
 
 const config={domain:'hooks.example.com',container:'edge',configDir:'/opt/example/conf.d',
   cert:'/etc/nginx/certs/example.pem',key:'/etc/nginx/certs/example.key',
@@ -87,4 +87,15 @@ test('Nginx preflight failure restores its draft without switching or restarting
   }}),/HookHub was not restarted or switched/);
   assert.deepEqual(actions,['candidate','restore']);
   assert.equal(currentRevision(root),null);
+});
+
+test('Alpine BusyBox status-only 401 permits container reachability, not release verification',()=>{
+  const stderr = 'Connecting to test-upstream\n  HTTP/1.1 401 Unauthorized\nwget: server returned error: HTTP/1.1 401 Unauthorized\n';
+  assert.ok(containerProbeMatches({status:1,stderr}));
+  assert.ok(containerProbeMatches({status:1,stderr:'wget: server returned error: HTTP/1.1 401 Unauthorized\n'}));
+  assert.equal(containerProbeMatches({status:1,stderr:'  HTTP/1.1 302 Found\n'+stderr}),false);
+  assert.equal(containerProbeMatches({status:1,stderr:'  HTTP/1.1 404 Not Found\n'}),false);
+  assert.equal(containerProbeMatches({status:1,stderr:'wget: connection timed out\n'}),false);
+  assert.equal(containerProbeMatches({status:1,signal:'SIGTERM',stderr}),false);
+  assert.equal(publicProbeMatches(new Response(null,{status:401}),next),false);
 });

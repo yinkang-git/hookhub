@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { activate, assertSHA, currentRevision, validateRelease } from './release-core.mjs';
 import { STATE_FORMAT } from '../src/revision.js';
-import { productionIngress } from './ingress.mjs';
+import { containerProbeMatches, productionIngress } from './ingress.mjs';
 
 const ROOT = '/opt/hookhub';
 const RELEASES = join(ROOT, 'releases');
@@ -105,14 +105,12 @@ function runNginx(bin,args) {
   return r.stdout;
 }
 
-function probeUpstream(container,ip,port,key,sha) {
-  const r=spawnSync('/usr/bin/docker',['exec',container,'wget','-S','-O','/dev/null','-T','4',
+function probeUpstream(container,ip,port,key) {
+  const r=spawnSync('/usr/bin/docker',['exec',container,'wget','-Y','off','-S','-O','/dev/null','-T','4',
     '--post-data={}','http://'+ip+':'+port+'/webhooks/'+key],
     {env:BASE_ENV,timeout:6000,encoding:'utf8',maxBuffer:65536});
-  const headers=r.stderr??'';
-  if (r.error || !/HTTP\/1\.[01] 401\b/.test(headers) ||
-      (sha && !new RegExp('^\\s*x-hookhub-revision:\\s*'+sha+'\\s*$','im').test(headers)))
-    throw new Error('The Nginx container must reach the HookHub webhook upstream (wget with POST support required).');
+  if (!containerProbeMatches(r))
+    throw new Error('The Nginx container must receive a direct 401 from the HookHub webhook upstream.');
 }
 
 async function waitHealthy(sha,port) {
