@@ -5,6 +5,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { activate, assertSHA, currentRevision, validateRelease } from './release-core.mjs';
 import { STATE_FORMAT } from '../src/revision.js';
 import { containerProbeMatches, productionIngress } from './ingress.mjs';
+import { installApprovedIngress, proposalArgs, readProposal } from './ingress-proposal.mjs';
 
 const ROOT = '/opt/hookhub';
 const RELEASES = join(ROOT, 'releases');
@@ -134,11 +135,13 @@ async function waitHealthy(sha,port) {
 try {
   if (process.getuid?.()!==0) throw new Error('Run the deployment manager as root from the trusted wrapper.');
   const [action,input,portArg='3192',...other]=process.argv.slice(2);
-  if (other.length || !['prepare','deploy','rollback'].includes(action))
+  if (!['prepare','deploy','rollback'].includes(action))
     throw new Error('Usage: hookhub-release prepare|deploy|rollback <full-sha> [health-port]');
   const sha=assertSHA(input), port=Number(portArg);
   if (!/^\d{4,5}$/.test(portArg) || !Number.isInteger(port) || port<1024 || port>65535)
     throw new Error('Invalid loopback health port');
+  const approval=proposalArgs(action,other);
+  const proposal=approval && readProposal(approval.path,port,approval.digest);
   trusted('/opt',true);
   trusted(ROOT,true);
   mkdirSync(RELEASES,{recursive:true,mode:0o755});
@@ -155,7 +158,16 @@ try {
     const candidate=action==='deploy'?stage(sha):ensureInstalled(sha);
     if (readFileSync(join(candidate,'deploy','ingress-format'),'utf8').trim()!=='1')
       throw new Error('This version does not support the production HTTPS deployment protocol.');
-    const ingress=await productionIngress({docker:'/usr/bin/docker',run:runNginx,probeUpstream,config:readIngress(),port,verifyExisting:Boolean(previous)});
+    if(proposal)trusted('/etc/hookhub',true);
+    const nginx=await productionIngress({docker:'/usr/bin/docker',run:runNginx,probeUpstream,config:proposal?proposal.config:readIngress(),port,verifyExisting:Boolean(previous)});
+    const ingress=proposal?{
+      prepare:nginx.prepare,
+      async apply(revision) {
+        await nginx.apply(revision);
+        installApprovedIngress('/etc/hookhub',proposal);
+      },
+      restore:nginx.restore,
+    }:nginx;
     const result=await activate({root:ROOT,target:sha,ingress,
       restart:()=>run('/usr/bin/systemctl',['restart',SERVICE]),
       stop:()=>run('/usr/bin/systemctl',['stop',SERVICE]),
