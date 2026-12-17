@@ -64,6 +64,19 @@ export function publicProbeMatches(response, sha) {
   return response.status===401 && response.headers.get(probeHeader)===sha;
 }
 
+// BusyBox wget exits on 401 before reading response headers; the status line
+// proves the direct container route only. Revision checks belong to loopback
+// health and the independently verified HTTPS request.
+export function containerProbeMatches(result) {
+  if (result.error || result.signal || !Number.isInteger(result.status) || result.status === 0) return false;
+  const lines = String(result.stderr ?? '').split(/\r?\n/);
+  for (const line of lines) {
+    const status = /^\s*(?:wget:\s*server returned error:\s*)?HTTP\/1\.[01]\s+([1-5][0-9]{2})(?:\s|$)/.exec(line)?.[1];
+    if (status && !status.startsWith('1')) return status === '401';
+  }
+  return false;
+}
+
 function globalIPv4(address) {
   const [a,b]=address.split('.').map(Number);
   return !(a===0 || a===10 || a===127 || a>=224 || (a===169&&b===254) ||
@@ -132,7 +145,7 @@ export async function productionIngress({ docker, run, probeUpstream, config, po
         throw new Error('Nginx does not include the generated HookHub configuration.');
     },
     async apply(sha) {
-      for (const key of c.repoKeys) probeUpstream(c.container,c.upstreamIp,port,key,sha);
+      for (const key of c.repoKeys) probeUpstream(c.container,c.upstreamIp,port,key);
       // Set before invoking reload: if reload exits unexpectedly, recovery reloads old config.
       reloaded=true;
       exec('nginx','-s','reload');
