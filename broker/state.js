@@ -22,7 +22,7 @@ export function openBroker(path,now=Date.now){
     CREATE TABLE IF NOT EXISTS tasks(
       task TEXT PRIMARY KEY, repo INTEGER NOT NULL, issue INTEGER NOT NULL, epoch TEXT NOT NULL,
       worker TEXT NOT NULL, signal INTEGER UNIQUE NOT NULL, kind TEXT NOT NULL,
-      branch TEXT UNIQUE NOT NULL, base TEXT NOT NULL, target TEXT NOT NULL, state TEXT NOT NULL,
+      branch TEXT NOT NULL, base TEXT NOT NULL, target TEXT NOT NULL, state TEXT NOT NULL,
       expires INTEGER NOT NULL, created INTEGER NOT NULL, updated INTEGER NOT NULL,
       pr INTEGER, head TEXT, cost INTEGER DEFAULT 0, attempts INTEGER DEFAULT 1,
       UNIQUE(repo,issue,epoch));

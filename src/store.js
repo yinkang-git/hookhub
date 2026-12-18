@@ -23,6 +23,7 @@ export function openStore(filename, { leaseMs = 60_000, maxAttempts = 5, now = D
       AND (? IS NULL OR json_extract(signal,'$.kind')=?)
       AND ((state='queued' AND available_at<=?) OR (state='leased' AND expires_at<=?)) ORDER BY id LIMIT 1)
     RETURNING id, signal, attempts, expires_at`);
+  const delivered=db.prepare("SELECT repo,signal FROM signals WHERE worker=? AND id=? AND state='done'");
   const lookup = db.prepare('SELECT state,worker,lease,expires_at,attempts,outcome FROM signals WHERE repo=? AND id=?');
   const finish = db.prepare('UPDATE signals SET state=?,outcome=?,available_at=?,expires_at=NULL WHERE repo=? AND id=?');
   const transaction = fn => {
@@ -53,6 +54,10 @@ export function openStore(filename, { leaseMs = 60_000, maxAttempts = 5, now = D
         finish.run(state, outcome, time + Math.min(60_000, 1_000 * 2 ** row.attempts), repo, id);
         return true;
       });
+    },
+    delivered(worker,id){
+      const row=delivered.get(worker,id);
+      return row?{repo:row.repo,signal:JSON.parse(row.signal)}:null;
     },
     close() { db.close(); },
   };
