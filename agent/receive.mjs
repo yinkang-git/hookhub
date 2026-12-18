@@ -168,7 +168,7 @@ export function probe(endpoint,token) {
   });
 }
 
-function tokenFromTty() {
+export function tokenFromTty(label="Worker token") {
   const input=process.stdin;
   if(!input.isTTY || !process.stderr.isTTY || !input.setRawMode)
     throw new Error('Run listen or doctor in a real local terminal. Enter the token there, never in agent chat or command arguments.');
@@ -192,7 +192,7 @@ function tokenFromTty() {
       }
     }
     input.setRawMode(true);input.on('data',chunk);input.resume();
-    process.stderr.write('Worker token (hidden): ');
+    process.stderr.write(label+" (hidden): ");
   });
 }
 

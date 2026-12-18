@@ -1,0 +1,16 @@
+{
+  "port": 0,
+  "appId": 0,
+  "repositories": [{
+    "key": "sample",
+    "repo": 0,
+    "slug": "example/sample",
+    "label": "可开发",
+    "maintainers": [0],
+    "workers": ["sample-dev"],
+    "level": "notify",
+    "parallel": 1,
+    "daily": 4,
+    "minutes": 90
+  }]
+}

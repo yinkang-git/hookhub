@@ -1,0 +1,154 @@
+#!/usr/bin/env node
+import {isAbsolute,join,resolve} from 'node:path';
+import {pathToFileURL} from 'node:url';
+import {mkdirSync,readFileSync,writeFileSync,existsSync,renameSync} from 'node:fs';
+import {spawn} from 'node:child_process';
+import {setTimeout as delay} from 'node:timers/promises';
+import {endpoints,privatePath,vault} from './vault.mjs';
+import {runSession,inboxAt,tokenFromTty} from './receive.mjs';
+import {run,unpack,makePack} from '../broker/git.js';
+
+export function client(identity,fetcher=fetch){
+  const {origin,worker}=endpoints(identity.origin,identity.wss);
+  return async(method,data)=>{
+    if(!['pair','start','checkout','submit','block'].includes(method))throw Error('Unknown operation');
+    const res=await fetcher(origin+'/v1/broker/'+method,{
+      method:'POST',redirect:'error',signal:AbortSignal.timeout(300000),
+      headers:{'content-type':'application/json',...(method==='pair'?{}:{authorization:'Bearer '+identity.token})},
+      body:JSON.stringify(method==='pair'?{worker,code:data}:data),
+    });
+    const result=await res.json();
+    if(!res.ok)throw Error(['budget','inactive','busy','notify-only','review-unconfirmed','no-confirmed-delivery',
+      'not-ready','not-authorized','already-assigned','denied','remote-changed','forbidden-path'].includes(result.error)?
+      result.error:'broker-unavailable');
+    return result;
+  };
+}
+
+export async function checkout(api,task,dir){
+  const bundle=await api('checkout',{task:task.task});
+  if(bundle.head!==task.base)throw Error('Wrong checkout');
+  mkdirSync(dir,{mode:0o700});
+  await run(dir,['init','--template=','.']);
+  await unpack(dir,bundle);
+  await run(dir,['checkout','-b',task.branch,task.base]);
+}
+export async function submit(api,task,dir){
+  const head=(await run(dir,['rev-parse','HEAD'])).toString().trim();
+  if(head===task.base || (await run(dir,['status','--porcelain'])).length)throw Error('Commit required');
+  return api('submit',{task:task.task,bundle:await makePack(dir,head,task.base)});
+}
+
+// A trusted launcher must isolate the model and build subprocesses from this account.
+export function launch(config,job,dir){
+  if(!isAbsolute(config.launcher)||!Array.isArray(config.args)||!config.args.every(x=>typeof x==='string'))
+    throw Error('Invalid launcher');
+  const remaining=job.task.expires-Date.now();
+  if(remaining<=0)throw Error('Expired');
+  return new Promise((resolve,reject)=>{
+    const child=spawn(config.launcher,config.args,{
+      env:{PATH:process.env.PATH,SystemRoot:process.env.SystemRoot},windowsHide:true,
+      timeout:Math.min(remaining,8*3600000),killSignal:'SIGKILL',stdio:['pipe','ignore','ignore']});
+    child.on('error',reject);
+    child.on('close',code=>code===0?resolve():reject(Error('Launcher failed')));
+    child.stdin.on('error',()=>{});
+    child.stdin.end(JSON.stringify({dir,repository:job.slug,issue:job.task.issue,branch:job.task.branch,
+      title:job.issue.title,body:job.issue.body,feedback:job.feedback,deadline:job.task.expires})+'\n');
+  });
+}
+
+export async function processEvent({api,inbox,root,event,config,execute=launch}){
+  const job=await api('start',{signal:event.id});
+  const t=job.task;
+  if(!/^[a-f0-9-]{36}$/.test(t.task))throw Error('Invalid task');
+  if(['submitted','merged','closed'].includes(t.state)){inbox.mark(String(event.id));return t;}
+  if(!['working','publishing'].includes(t.state))throw Error('inactive');
+  const work=join(root,t.task), marker=work+'.phase';
+  const phase=()=>existsSync(marker)?readFileSync(marker,'utf8'):'new';
+  const save=value=>{writeFileSync(marker+'.tmp',value,{mode:0o600});renameSync(marker+'.tmp',marker);};
+  if(phase()==='new'){
+    await checkout(api,t,work);
+    save('running');
+    try{await execute(config,job,work);}
+    catch{save('failed');}
+    if(phase()==='running')save('tested');
+  }
+  if(phase()!=='tested'){
+    await api('block',{task:t.task});
+    throw Error('inactive');
+  }
+  const result=await submit(api,t,work);
+  if(result.state!=='submitted')throw Error('Not submitted');
+  inbox.mark(String(event.id));
+  return result;
+}
+
+async function daemon(identity,storage,config){
+  const api=client(identity),inbox=inboxAt(identity.wss);
+  const cooldown=new Map();
+  let stopping=false;
+  async function drain(){
+    while(!stopping){
+      for(const event of inbox.list()){
+        if(stopping)break;
+        if((cooldown.get(event.id)??0)>Date.now())continue;
+        try{
+          const result=await processEvent({api,inbox,root:storage.dir,event,config});
+          console.log(JSON.stringify({id:event.id,state:result.state,pr:result.pr}));
+          cooldown.delete(event.id);
+        }catch(e){
+          const code=['review-unconfirmed','not-ready','no-confirmed-delivery','budget','notify-only','inactive','busy','denied'].includes(e.message)?e.message:'check-task';
+          cooldown.set(event.id,Date.now()+(code==='no-confirmed-delivery'?5000:60000));
+          console.error(JSON.stringify({id:event.id,code}));
+        }
+      }
+      await delay(2000);
+    }
+  }
+  const draining=drain();
+  draining.catch(()=>{console.error('Inbox unavailable');process.exit(1);});
+  try{
+    for(let failures=0;;){
+      const result=await runSession({inbox,open:()=>new WebSocket(identity.wss,
+        {headers:{Authorization:'Bearer '+identity.receiver}})});
+      if(result.code===1008)throw Error('Access changed');
+      failures=result.ready?0:failures+1;
+      if(failures>=5)throw Error('Check WSS endpoint and worker token');
+      await delay(Math.min(20000,1000*2**failures));
+    }
+  }finally{stopping=true;await draining;}
+}
+
+async function main([cmd,a,b,...extra]){
+  process.umask(0o077);
+  if(Number(process.versions.node.split('.')[0])<24)throw Error('Node 24 required');
+  const storage=vault();
+  if(cmd==='pair'&&a&&b&&!extra.length){
+    if(existsSync(join(storage.dir,'identity')))throw Error('Already paired');
+    const info=endpoints(a,b);
+    const receiver=await tokenFromTty();
+    const code=await tokenFromTty('Pairing code');
+    const {token}=await client(info)('pair',code);
+    storage.save({...info,receiver,token});
+    console.log('Paired');return;
+  }
+  const identity=storage.read();
+  if(cmd==='serve'&&a&&!b){
+    privatePath(a,true);
+    const config=JSON.parse(readFileSync(a,'utf8'));
+    return daemon(identity,storage,config);
+  }
+  if(cmd==='task'&&['checkout','submit','block'].includes(a)&&extra.length===1&&/^\d+$/.test(b)){
+    const api=client(identity);
+    const {task}=await api('start',{signal:Number(b)});
+    if(!/^[a-f0-9-]{36}$/.test(task.task))throw Error('Invalid task');
+    const dir=join(storage.dir,task.task);
+    if(a==='checkout'){await checkout(api,task,dir);console.log(dir);}
+    else if(a==='submit')console.log((await submit(api,task,dir)).pr);
+    else await api('block',{task:task.task});
+    return;
+  }
+  throw Error('pair HTTPS_ORIGIN WSS_URL | serve PRIVATE_CONFIG | task checkout|submit|block SIGNAL');
+}
+if(process.argv[1]&&pathToFileURL(resolve(process.argv[1])).href===import.meta.url)
+  main(process.argv.slice(2)).catch(()=>{console.error('hgc failed. Check pairing, task, permissions and endpoints.');process.exitCode=1;});

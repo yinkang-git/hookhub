@@ -1,0 +1,73 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {once} from 'node:events';
+import {mkdtempSync,rmSync} from 'node:fs';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
+import {proofServer} from '../src/delivery-proof.js';
+import {openStore} from '../src/store.js';
+import {openBroker} from '../broker/state.js';
+import {createBroker,proofClient} from '../broker/server.js';
+
+test('real socket proof and broker HTTP: ownership, budgets, revocation, retries and review',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'hh-proof-'));
+  let socket=join(root,'s');
+  const db=openBroker(':memory:'),store=openStore(':memory:');
+  const w={id:'dev',repo:'demo'},r={id:42};
+  const proof=proofServer(store,()=>({workers:new Map([['dev',w]]),repos:new Map([['demo',r]])}));
+  try{proof.listen(socket);await once(proof,'listening');}
+  catch(e){
+    if(e.code!=='EPERM')throw e;
+    t.diagnostic('Unix socket restricted; exercising proof transport over loopback');
+    proof.listen(0,'127.0.0.1');await once(proof,'listening');
+    socket={host:'127.0.0.1',port:proof.address().port};
+  }
+  const policy={repo:42,key:'demo',slug:'example/demo',workers:['dev','other'],label:'ready',
+    maintainers:[7],level:'start',minutes:10,daily:4,parallel:1};
+  let pushes=0,merged=false;
+  const head='a'.repeat(40);
+  const {server,jobs}=createBroker(db,{policies:[policy],proof:proofClient(socket),
+    session:async()=>({target:'main',issue:async n=>({epoch:String(n)}),base:async()=>'b'.repeat(40),
+      publish:async()=>12,review:async()=>'revise',pull:async()=>({merged})}),
+    git:{read:async()=>({head}),push:async(p,task,token,bundle,guard)=>{await guard(head);pushes++;return head;}}});
+  server.listen(0,'127.0.0.1');await once(server,'listening');
+  t.after(()=>{server.close();proof.close();store.close();db.close();rmSync(root,{recursive:true,force:true});});
+  let token;
+  async function call(method,data){
+    const res=await fetch('http://127.0.0.1:'+server.address().port+'/v1/broker/'+method,{
+      method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+token},body:JSON.stringify(data)});
+    return res.json();
+  }
+  token=(await call('pair',{worker:'dev',code:db.invite('dev')})).token;
+  const issue=n=>({repositoryId:42,issue:n,kind:'issue-ready-signal'});
+  const claim=(n,s)=>{store.enqueue('demo','d'+n,'h'+n,s);return store.claim('demo','dev');};
+  const ack=j=>store.ack('demo','dev',j.id,j.lease,'done');
+  const j=claim(1,issue(7));
+  assert.equal((await call('start',{signal:1})).error,'no-confirmed-delivery');
+  ack(j);
+  const reply=await call('start',{signal:1});const {task}=reply;
+  assert.equal(task.state,'working');
+  assert.equal((await call('start',{signal:1})).task.task,task.task);
+  ack(claim(2,issue(8)));
+  assert.equal((await call('start',{signal:2})).error,'budget');
+  const data={task:task.task};
+  assert.equal((await call('checkout',data)).head,head);
+  r.paused=true;
+  assert.equal((await call('submit',data)).error,'no-confirmed-delivery');
+  r.paused=false;
+  assert.equal((await call('submit',data)).pr,12);
+  assert.equal((await call('submit',data)).pr,12);
+  assert.equal(pushes,1);
+  ack(claim(3,{kind:'review-signal',repositoryId:42,pull:12,review:11,commit:head}));
+  policy.level='revise';
+  assert.equal((await call('start',{signal:3})).error,'review-unconfirmed');
+  db.approve('dev',3);
+  const revision=await call('start',{signal:3});
+  assert.equal(revision.task.branch,task.branch);
+  assert.equal(revision.feedback,'revise');
+  db.revoke('dev');
+  assert.equal((await call('checkout',{task:revision.task.task})).error,'denied');
+  merged=true;
+  await jobs.reconcile();
+  assert.equal(db.board().tasks.find(x=>x.task===task.task).state,'merged');
+});
