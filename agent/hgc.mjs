@@ -15,6 +15,27 @@ export function workerProof(receiver,worker,credential){
   return createHmac('sha256',hash(receiver)).update('hgc-v1/'+worker+'/'+hash(credential)).digest('hex');
 }
 
+// Stable refusal codes the Broker returns. They carry no secrets, so pass them
+// through for diagnosis; anything else is reported as broker-unavailable.
+export const brokerCodes=new Set(['already-assigned','ambiguous-pr','budget','busy','denied','different-retry',
+  'empty','event-limit','file-limit','forbidden-path','history-limit','inactive','invalid-json','invalid-request',
+  'invalid-task','no-confirmed-delivery','nonlinear','not-authorized','not-ready','notify-only','out-of-order',
+  'policy-changed','pr-mismatch','remote-changed','review-unconfirmed','size-limit','target-changed','unavailable',
+  'unknown-pr','worker-unverified','wrong-base']);
+// Local codes raised by this client.
+const localCodes=new Set(['broker-unavailable','invalid-task','wrong-base','not-submitted','inactive',
+  'missing-tested-pack','build-blocked','blocked','stale','cancelled']);
+export function failureCode(error){
+  const message=error?.message;
+  return brokerCodes.has(message)||localCodes.has(message)?message:'check-task';
+}
+// Seconds-scale retry only while a fresh delivery is being confirmed; other
+// refusals back off exponentially so stale inbox items stop polling GitHub.
+export function retryDelay(code,failures){
+  const n=Math.max(1,failures);
+  return code==='no-confirmed-delivery'?Math.min(60_000,5000*2**(n-1)):Math.min(3_600_000,60_000*2**(n-1));
+}
+
 export function client(identity,fetcher=fetch){
   const {origin,worker}=endpoints(identity.origin,identity.wss);
   return async(method,data)=>{
@@ -26,10 +47,9 @@ export function client(identity,fetcher=fetch){
         ...(method==='pair'?{}:{authorization:'Bearer '+identity.token})},
       body:JSON.stringify(method==='pair'?{worker,code:data}:data),
     });
-    const result=await res.json();
-    if(!res.ok)throw Error(['budget','inactive','busy','notify-only','review-unconfirmed','no-confirmed-delivery',
-      'worker-unverified','not-ready','not-authorized','already-assigned','denied','remote-changed','forbidden-path'].includes(result.error)?
-      result.error:'broker-unavailable');
+    let result;
+    try{result=await res.json();}catch{throw Error('broker-unavailable');}
+    if(!res.ok)throw Error(brokerCodes.has(result?.error)?result.error:'broker-unavailable');
     return result;
   };
 }
@@ -82,7 +102,7 @@ export function launch(config,job,bundle){
 export async function processEvent({api,inbox,root,event,config,execute=launch}){
   const job=await api('start',{signal:event.id});
   const t=job.task;
-  if(!/^[a-f0-9-]{36}$/.test(t.task))throw Error('Invalid task');
+  if(!/^[a-f0-9-]{36}$/.test(t.task))throw Error('invalid-task');
   const work=join(root,t.task), marker=work+'.phase';
   const finish=result=>{
     rmSync(work+'.json',{force:true});
@@ -91,6 +111,7 @@ export async function processEvent({api,inbox,root,event,config,execute=launch})
     return result;
   };
   if(['submitted','merged','closed'].includes(t.state))return finish(t);
+  if(['blocked','stale','cancelled'].includes(t.state))throw Error(t.state);
   if(!['working','publishing'].includes(t.state)||t.expires<=Date.now())throw Error('inactive');
   const phase=()=>existsSync(marker)?readFileSync(marker,'utf8'):'new';
   const save=value=>{writeFileSync(marker+'.tmp',value,{mode:0o600});renameSync(marker+'.tmp',marker);};
@@ -99,7 +120,7 @@ export async function processEvent({api,inbox,root,event,config,execute=launch})
   if(phase()==='new'){
     await api('report',{task:t.task,stage:'coding'});
     const source=await api('checkout',{task:t.task});
-    if(source.head!==t.base)throw Error('Wrong base');
+    if(source.head!==t.base)throw Error('wrong-base');
     writeFileSync(marker,'running',{flag:'wx',mode:0o600});
     try{
       const pack=await execute(config,job,source);
@@ -109,11 +130,11 @@ export async function processEvent({api,inbox,root,event,config,execute=launch})
   }
   if(phase()!=='tested'){
     await api('block',{task:t.task});
-    throw Error('inactive');
+    throw Error('build-blocked');
   }
   if(t.state==='working')await api('report',{task:t.task,stage:'tested'});
   const result=await api('submit',{task:t.task,bundle:JSON.parse(readFileSync(work+'.json','utf8'))});
-  if(result.state!=='submitted')throw Error('Not submitted');
+  if(result.state!=='submitted')throw Error('not-submitted');
   return finish(result);
 }
 
@@ -126,15 +147,17 @@ async function daemon(identity,storage,config){
       if(!online){await delay(250);continue;}
       for(const event of inbox.list()){
         if(stopping||!online)break;
-        if((cooldown.get(event.id)??0)>Date.now())continue;
+        if((cooldown.get(event.id)?.until??0)>Date.now())continue;
         try{
           const result=await processEvent({api,inbox,root:storage.dir,event,config});
           console.log(JSON.stringify({id:event.id,state:result.state,pr:result.pr}));
           cooldown.delete(event.id);
         }catch(e){
-          const code=['worker-unverified','review-unconfirmed','not-ready','no-confirmed-delivery','budget','notify-only','inactive','busy','denied'].includes(e.message)?e.message:'check-task';
-          cooldown.set(event.id,Date.now()+(code==='no-confirmed-delivery'?5000:60000));
-          console.error(JSON.stringify({id:event.id,code}));
+          const code=failureCode(e);
+          const failures=(cooldown.get(event.id)?.failures??0)+1;
+          const wait=retryDelay(code,failures);
+          cooldown.set(event.id,{until:Date.now()+wait,failures});
+          console.error(JSON.stringify({id:event.id,code,failures,retryInSeconds:Math.round(wait/1000)}));
         }
       }
       await delay(2000);
@@ -199,4 +222,8 @@ async function main([cmd,a,b,...extra]){
   throw Error('pair HTTPS_ORIGIN WSS_URL | serve PRIVATE_CONFIG | task checkout|submit|block SIGNAL');
 }
 if(process.argv[1]&&pathToFileURL(resolve(process.argv[1])).href===import.meta.url)
-  main(process.argv.slice(2)).catch(()=>{console.error('hgc failed. Check pairing, task, permissions and endpoints.');process.exitCode=1;});
+  main(process.argv.slice(2)).catch(e=>{
+    const code=failureCode(e);
+    console.error('hgc failed'+(code==='check-task'?'':' ('+code+')')+'. Check pairing, task, permissions and endpoints.');
+    process.exitCode=1;
+  });

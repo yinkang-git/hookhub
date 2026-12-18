@@ -24,8 +24,11 @@ export function run(cwd,args,{input,token,max=limit,timeout=90000}={}){
     });
     git.stdin.on('error',()=>{});
     git.stdin.end(input);
+    // Name only the subcommand: arguments may hold refs, paths or remotes.
+    const action=/^[a-z-]{2,20}$/.test(args[0])?args[0]:'operation';
     git.on('error',()=>reject(Error('Git unavailable')));
-    git.on('close',code=>code===0&&total<=max?resolve(Buffer.concat(chunks)):reject(Error('Git operation failed')));
+    git.on('close',(code,signal)=>code===0&&total<=max?resolve(Buffer.concat(chunks)):
+      reject(Error('Git '+action+' '+(total>max?'output limit':signal==='SIGKILL'?'timed out':'failed'))));
   });
 }
 

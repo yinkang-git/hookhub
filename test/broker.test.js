@@ -109,3 +109,23 @@ test('deleted policies cannot starve newer PRs; one read token per repository pe
   assert.equal(mints,1);
   assert.equal(db.board().tasks.filter(x=>x.state==='merged').length,2);
 });
+
+test('Broker journal detail keeps fixed messages and drops anything else',async()=>{
+  const {safeDetail}=await import('../broker/server.js');
+  assert.equal(safeDetail(Error('GitHub HTTP 422')),'GitHub HTTP 422');
+  assert.equal(safeDetail(Error('Git push failed')),'Git push failed');
+  assert.equal(safeDetail(Error('Git fetch timed out')),'Git fetch timed out');
+  assert.equal(safeDetail(Error('Authorization: Bearer ghs_secret')),'Error');
+  assert.equal(safeDetail(new TypeError('fetch failed https://x-access-token:abc@github.com')),'TypeError');
+  assert.equal(safeDetail(Object.assign(Error('aborted'),{name:'TimeoutError'})),'timeout');
+});
+
+test('Git failures name only the subcommand',async t=>{
+  const {run}=await import('../broker/git.js');
+  const {mkdtempSync,rmSync}=await import('node:fs');
+  const {tmpdir}=await import('node:os');
+  const {join}=await import('node:path');
+  const dir=mkdtempSync(join(tmpdir(),'gitbroker-err-'));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  await assert.rejects(run(dir,['cat-file','-t','f'.repeat(40)]),/^Error: Git cat-file failed$/);
+});

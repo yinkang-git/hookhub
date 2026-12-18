@@ -40,6 +40,14 @@ export function proofClient(socketPath){
   return proof;
 }
 
+// Journal detail for unexpected failures. Only fixed, credential-free
+// messages are printed; anything else is reduced to its error class.
+export function safeDetail(error){
+  const message=String(error?.message??'');
+  return /^(GitHub HTTP [1-5][0-9]{2}|Git [a-z-]{2,20} (failed|timed out|output limit)|Git unavailable)$/.test(message)?
+    message:error?.name==='TimeoutError'?'timeout':/^[A-Za-z]{1,40}$/.test(error?.name??'')?error.name:'error';
+}
+
 export function createBroker(db,options){
   validatePolicies(options.policies);
   const jobs=coordinator(db,options);
@@ -49,9 +57,9 @@ export function createBroker(db,options){
       res.writeHead(status,{'content-type':'application/json','cache-control':'no-store',connection:'close'});
       res.end(JSON.stringify(data));
     };
-    let worker;
+    let worker,method;
     try{
-      const method=/^\/v1\/broker\/(pair|start|checkout|block|submit|report)$/.exec(req.url)?.[1];
+      method=/^\/v1\/broker\/(pair|start|checkout|block|submit|report)$/.exec(req.url)?.[1];
       check(method&&req.method==='POST'&&!req.headers.origin&&req.headers['content-type']==='application/json');
       const token=/^Bearer ([a-f0-9]{64})$/.exec(req.headers.authorization)?.[1];
       if(method!=='pair'){
@@ -87,6 +95,7 @@ export function createBroker(db,options){
       send(200,result);
     }catch(e){
       const reason=e instanceof Denied?e.message:'unavailable';
+      if(!(e instanceof Denied))console.error('Broker %s failed: %s',method??'request',safeDetail(e));
       if(worker&&!['no-confirmed-delivery','notify-only','review-unconfirmed','budget'].includes(reason)){
         try{db.log(worker,null,'request:'+reason);}
         catch{console.error('Broker audit unavailable');}
