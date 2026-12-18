@@ -123,3 +123,25 @@ test('terminal task states are reported as themselves without new work',async t=
     assert.deepEqual(calls,['start']);
   }
 });
+
+test('unreachable Broker and timeouts are reported as broker-unavailable',async()=>{
+  const {client}=await import('../agent/hgc.mjs');
+  const id={origin:'https://broker.example.org',wss:'wss://example.org/v1/ws/workers/dev',
+    receiver:'a'.repeat(64),token:'b'.repeat(64)};
+  for(const error of [new TypeError('fetch failed'),Object.assign(Error('aborted'),{name:'TimeoutError'})])
+    await assert.rejects(client(id,async()=>{throw error;})('start',{signal:1}),/^Error: broker-unavailable$/);
+});
+
+test('backoff restarts when the code changes; Broker outages cap at five minutes',async()=>{
+  const {nextCooldown,retryDelay}=await import('../agent/hgc.mjs');
+  let state;
+  for(let i=0;i<5;i++)state=nextCooldown(state,'no-confirmed-delivery',0);
+  assert.equal(state.failures,5);
+  state=nextCooldown(state,'not-ready',0);
+  assert.deepEqual(state,{until:60000,failures:1,code:'not-ready'});
+  state=nextCooldown(state,'not-ready',0);
+  assert.deepEqual(state,{until:120000,failures:2,code:'not-ready'});
+  for(const code of ['broker-unavailable','unavailable'])
+    assert.deepEqual([1,2,3,4,10].map(n=>retryDelay(code,n)),[60000,120000,240000,300000,300000]);
+  assert.equal(retryDelay('busy',10),3_600_000);
+});

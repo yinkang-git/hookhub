@@ -32,7 +32,7 @@ Broker 把模型的提交推到目标仓库自身的 `agent/` 分支并开 PR。
 | # | 检查项 | 合格标准 |
 | --- | --- | --- |
 | 1 | 仓库 Settings → Actions → Workflow permissions | 选 Read repository contents，不勾选允许 Actions 创建和批准 PR |
-| 2 | 每个在 `push`、`pull_request` 触发的工作流 | 顶层声明 `permissions: contents: read`，或更少 |
+| 2 | 每个在 `push`、`pull_request` 触发的工作流 | 顶层声明 `permissions: contents: read`，或更少；job 级 `permissions` 不得放宽（如 `contents: write`、`id-token: write`），确需放宽的 job 按第 3 项对 `agent/` 分支跳过 |
 | 3 | 使用 secrets、云凭据、部署或写权限的 job | 对 `agent/` 分支跳过，写法见下 |
 | 4 | `pull_request_target`、`workflow_run` | 不检出、不执行 PR 的代码；做不到就对 `agent/` 分支跳过 |
 | 5 | 部署和发布密钥 | 放进带 Required reviewers 的 Environment，不放仓库级 secrets |

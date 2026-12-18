@@ -1,6 +1,6 @@
 # 生产环境：HookHub 与 HTTPS 入口
 
-[契约 v3](CONTRACT.md) 是边界定义（监听见 L1–L5），[版本部署](RELEASES.md) 负责安装和回滚服务。HookHub 不申请证书，不改 DNS 或防火墙，不管理任何代理的配置或进程。
+[契约 v4](CONTRACT.md) 是边界定义（监听见 L1–L5），[版本部署](RELEASES.md) 负责安装和回滚服务。HookHub 不申请证书，不改 DNS 或防火墙，不管理任何代理的配置或进程。
 
 ## HookHub 侧
 

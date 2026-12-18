@@ -31,22 +31,33 @@ export function failureCode(error){
 }
 // Seconds-scale retry only while a fresh delivery is being confirmed; other
 // refusals back off exponentially so stale inbox items stop polling GitHub.
+// Broker or ingress outages usually clear on their own, so they cap at 5 minutes.
+const transientCodes=new Set(['broker-unavailable','unavailable']);
 export function retryDelay(code,failures){
   const n=Math.max(1,failures);
-  return code==='no-confirmed-delivery'?Math.min(60_000,5000*2**(n-1)):Math.min(3_600_000,60_000*2**(n-1));
+  if(code==='no-confirmed-delivery')return Math.min(60_000,5000*2**(n-1));
+  return Math.min(transientCodes.has(code)?300_000:3_600_000,60_000*2**(n-1));
+}
+// The failure count restarts whenever an event fails with a different code.
+export function nextCooldown(previous,code,now=Date.now()){
+  const failures=previous?.code===code?previous.failures+1:1;
+  return {until:now+retryDelay(code,failures),failures,code};
 }
 
 export function client(identity,fetcher=fetch){
   const {origin,worker}=endpoints(identity.origin,identity.wss);
   return async(method,data)=>{
     if(!['pair','start','checkout','submit','block','report'].includes(method))throw Error('Unknown operation');
-    const res=await fetcher(origin+'/v1/broker/'+method,{
+    const request={
       method:'POST',redirect:'error',signal:AbortSignal.timeout(300000),
       headers:{'content-type':'application/json',
         'x-hookhub-proof':workerProof(identity.receiver,worker,method==='pair'?data:identity.token),
         ...(method==='pair'?{}:{authorization:'Bearer '+identity.token})},
       body:JSON.stringify(method==='pair'?{worker,code:data}:data),
-    });
+    };
+    // Connection refused, DNS failure and timeouts mean the Broker is unreachable.
+    let res;
+    try{res=await fetcher(origin+'/v1/broker/'+method,request);}catch{throw Error('broker-unavailable');}
     let result;
     try{result=await res.json();}catch{throw Error('broker-unavailable');}
     if(!res.ok)throw Error(brokerCodes.has(result?.error)?result.error:'broker-unavailable');
@@ -153,11 +164,10 @@ async function daemon(identity,storage,config){
           console.log(JSON.stringify({id:event.id,state:result.state,pr:result.pr}));
           cooldown.delete(event.id);
         }catch(e){
-          const code=failureCode(e);
-          const failures=(cooldown.get(event.id)?.failures??0)+1;
-          const wait=retryDelay(code,failures);
-          cooldown.set(event.id,{until:Date.now()+wait,failures});
-          console.error(JSON.stringify({id:event.id,code,failures,retryInSeconds:Math.round(wait/1000)}));
+          const now=Date.now(),next=nextCooldown(cooldown.get(event.id),failureCode(e),now);
+          cooldown.set(event.id,next);
+          console.error(JSON.stringify({id:event.id,code:next.code,failures:next.failures,
+            retryInSeconds:Math.round((next.until-now)/1000)}));
         }
       }
       await delay(2000);
