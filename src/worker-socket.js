@@ -9,9 +9,24 @@ const reject = (socket, status, label) =>
 export function createWorkerSocket({ registry, store, heartbeatMs=20_000, retryMs=2_000, maxClients=32, now=Date.now }) {
   const server = http.createServer({
     headersTimeout: 8_000, requestTimeout: 10_000, connectionsCheckingInterval: 2_000, maxHeaderSize: 4096,
-  }, (_req,res) => {
-    res.writeHead(404, { connection: 'close', 'cache-control': 'no-store' });
-    res.end();
+  }, (req,res) => {
+    const reply=(status,extra={})=>{
+      res.writeHead(status,{connection:'close','cache-control':'no-store',...extra});
+      res.end();
+    };
+    // Read-only diagnostics on the existing worker path. No upgrade or lease.
+    const id=path.exec(req.url)?.[1];
+    if(req.method!=='HEAD' || !id) return reply(404);
+    if(req.headers.origin!==undefined) return reply(403);
+    const w=registry().workers.get(id);
+    if(!w || w.revoked || !tokenMatches(req.headers.authorization,w.tokenHash))
+      return reply(401);
+    const count=wsRepositories(w).length;
+    if(!count) return reply(409);
+    const connected=sessions.has(id);
+    if(!connected && sessions.size>=maxClients) return reply(503);
+    reply(204,{'X-HookHub-Subscriptions':String(count),
+      'X-HookHub-Worker':connected?'connected':'available'});
   });
   server.maxConnections = maxClients * 2;
   const wss = new WebSocketServer({ noServer:true, perMessageDeflate:false, maxPayload:2048 });
@@ -61,7 +76,7 @@ export function createWorkerSocket({ registry, store, heartbeatMs=20_000, retryM
   }
   server.on('upgrade',(req,socket,head) => {
     const id=path.exec(req.url)?.[1];
-    if (!id) return reject(socket,404,'Not Found');
+    if (!id || req.method!=='GET') return reject(socket,404,'Not Found');
     if (req.headers.origin !== undefined) return reject(socket,403,'Forbidden');
     const w=registry().workers.get(id);
     if (!w || w.revoked || !wsRepositories(w).length || !tokenMatches(req.headers.authorization,w.tokenHash))

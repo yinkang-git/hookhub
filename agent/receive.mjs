@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { request } from 'node:https';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -131,10 +132,46 @@ export function runSession({open,inbox,emit=console.log,timeoutMs=10_000}) {
   });
 }
 
+export function diagnosis(status, headers={}) {
+  const fail=message=>({ok:false,message});
+  if(status===401) return fail('鉴权失败，请核对执行器 ID、令牌、撤销状态和代理鉴权头。');
+  if(status===403) return fail('请求被拒绝，请检查网关策略。');
+  if(status===409) return fail('当前身份已关闭 WSS 订阅，请用 hh 菜单 5 → 8 设置。');
+  if(status===503) return fail('连接已满或服务不可用，请稍后重试。');
+  const count=Number(headers['x-hookhub-subscriptions']);
+  const state=headers['x-hookhub-worker'];
+  if(status!==204 || !Number.isInteger(count) || count<1 || count>32 ||
+     !['connected','available'].includes(state))
+    return fail('未确认诊断接口，请检查 Hub 版本及网关是否转发同路径 HEAD。');
+  return {ok:true,subscriptions:count,connected:state==='connected',
+    message:state==='connected'?'该身份已有连接，请勿重复启动。':'鉴权通过，请用 listen 确认实际 WSS 握手。'};
+}
+
+export function probeFailure(code) {
+  if(/CERT|TLS|SSL|SELF_SIGNED|UNABLE_TO_VERIFY/.test(code))
+    return {ok:false,message:'TLS 校验失败，请检查证书域名、有效期和证书链。'};
+  return {ok:false,message:'无法访问诊断接口，请检查 DNS、网络和入口超时。'};
+}
+
+export function probe(endpoint,token) {
+  const url=new URL(validateEndpoint(endpoint));
+  url.protocol='https:';
+  return new Promise(resolve=>{
+    // One request only. Never redirect the bearer credential or claim a lease.
+    const req=request(url,{method:'HEAD',agent:false, rejectUnauthorized:true,
+      signal:AbortSignal.timeout(8000),headers:{Authorization:'Bearer '+token}},res=>{
+      res.resume();
+      resolve(diagnosis(res.statusCode,res.headers));
+    });
+    req.on('error',error=>resolve(probeFailure(error.code)));
+    req.end();
+  });
+}
+
 function tokenFromTty() {
   const input=process.stdin;
   if(!input.isTTY || !process.stderr.isTTY || !input.setRawMode)
-    throw new Error('Run listen in a real local terminal. Enter the token there, never in agent chat or command arguments.');
+    throw new Error('Run listen or doctor in a real local terminal. Enter the token there, never in agent chat or command arguments.');
   return new Promise((resolve,reject)=>{
     let token='';
     const prior=Boolean(input.isRaw);
@@ -161,12 +198,20 @@ function tokenFromTty() {
 
 async function main(args) {
   const [command,url,id,...extra]=args;
-  if(!['listen','inbox','mark'].includes(command) || !url || extra.length ||
+  if(!['listen','inbox','mark','doctor','status'].includes(command) || !url || extra.length ||
      ((command==='mark') !== (id!==undefined)))
     throw new Error('Usage: node receive.mjs listen|inbox <wss-url>  or  node receive.mjs mark <wss-url> <event-id>');
   const endpoint=validateEndpoint(url),inbox=inboxAt(endpoint);
   if(command==='inbox') { console.log(JSON.stringify(inbox.list()));return; }
   if(command==='mark') { inbox.mark(id);return; }
+  if(command==='status' || command==='doctor') {
+    const local={node:process.versions.node,pending:inbox.list().length};
+    if(command==='status') { console.log(JSON.stringify(local));return; }
+    const result=await probe(endpoint,await tokenFromTty());
+    console.log(JSON.stringify({...local,...result}));
+    if(!result.ok)process.exitCode=1;
+    return;
+  }
   const token=await tokenFromTty();
   const emit=m=>console.log(JSON.stringify(m));
   for(let failures=0;;) {

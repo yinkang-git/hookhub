@@ -16,3 +16,5 @@
 公网复用已有的 HTTPS 443 入口即可。仅将 `GET /v1/ws/workers/<worker-id>` 的 WebSocket Upgrade 转到这个新监听，保留 Authorization、Upgrade、Connection 及 WebSocket 握手头。不要清除 Origin 来绕过原生执行器约束。外部使用 WSS，网关与应用之间如用明文 HTTP，只允许走回环或可信隔离网段。不要记录鉴权头、完整消息或任何凭据，不要在 URL 放 token；可在网关单独限制连接与升级频率。空闲超时留出至少 60 秒，服务端约每 20 秒发送 ping。
 
 独立内部监听把路由隔离开，并不增加进程线程、数据库吞吐或公网带宽。首版没有新公网端口，未做容量压测。真实验收要从外部确认 WSS 握手、推送、撤权，并确认旧 HTTP、健康检查路径没有被代理出去。详见 [WebSocket 执行器协议](WORKER-WEBSOCKET.md)。
+
+可选的 doctor 诊断通过相同的执行器专用路径发送 HTTPS HEAD（无 Upgrade）。如启用，仅额外转发这一方法到同一独立监听，保留 Authorization 和响应头 X-HookHub-Worker、X-HookHub-Subscriptions，禁用缓存，沿用鉴权头脱敏和限流。无需放开其他 HTTP 接口。仅转发 GET Upgrade 时接收器仍可工作。

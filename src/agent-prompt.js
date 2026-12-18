@@ -24,6 +24,7 @@ export function agentOnboarding({worker,origin,revision=readRevision()}) {
     '2. 检查本机 Node.js 24+；没有时，从 Node.js 官方渠道安装到用户环境，若需授权再问。无需 npm 安装或后台服务。',
     '3. 在我可操作的本机终端运行：node receive.mjs listen '+endpoint,
     '让我只在该终端的隐藏提示输入执行器 token 一次。不要在聊天、命令参数、文件、日志或模型上下文中收集或保存 token。没有可交互终端时，给我这条命令，不假装已经接入。',
+    '可用 node receive.mjs status '+endpoint+' 离线查看待处理数量。连接异常时可在同一可信终端运行 node receive.mjs doctor '+endpoint+'，由用户隐藏输入令牌。诊断不领取消息，需网关支持 HEAD。',
     '4. 确认出现 ready，再用 node receive.mjs inbox '+endpoint+' 查看队列。接下来按 Skill 处理：只接已复核且授权的 Issue；Review 只通知，得到我确认后才继续修改。GitHub 写权限使用本机已授权的身份，不从 HookHub 获取；不要合并或部署。',
   ].join('\n');
 }
