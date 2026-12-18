@@ -23,3 +23,32 @@ test('one-use device pairing, explicit revocation, expiry and redacted board',t=
   assert.equal(endpoints('https://broker.test',ws).wss,ws);
   assert.throws(()=>endpoints('http://broker.test',ws));
 });
+
+import {generateKeyPairSync} from 'node:crypto';
+import {github} from '../broker/github.js';
+test('single repository App permissions and latest label actor are verified',async()=>{
+  const {privateKey:key}=generateKeyPairSync('rsa',{modulusLength:2048});
+  const policy={repo:42,slug:'sample/demo',maintainers:[8],label:'ready'};
+  let broad=false,actor=8;
+  const session=github({appId:1,key},async(url,opts)=>{
+    assert.equal(opts.redirect,'error');
+    let value;
+    if(url.endsWith('/installation'))value={id:2,app_id:1};
+    else if(url.endsWith('/access_tokens')){
+      const body=JSON.parse(opts.body);
+      assert.deepEqual(body.repository_ids,[42]);
+      assert.equal(body.permissions.contents,'read');
+      value={permissions:{...body.permissions,...(broad?{actions:'write'}:{})},
+        repositories:[{id:42}],expires_at:new Date(Date.now()+600000),token:'a'.repeat(32)};
+    } else if(url.endsWith('/issues/7'))value={number:7,state:'open',labels:[{name:'ready'}]};
+    else if(url.includes('/events?'))value=[{id:5,event:'labeled',label:{name:'ready'},actor:{id:actor}}];
+    else value={id:42,full_name:policy.slug,default_branch:'main'};
+    return Response.json(value);
+  });
+  const read=await session(policy);
+  assert.equal((await read.issue(7)).epoch,'5');
+  actor=9;
+  await assert.rejects(read.issue(7),/not-authorized/);
+  broad=true;
+  await assert.rejects(session(policy));
+});
