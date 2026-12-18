@@ -96,3 +96,22 @@ test('queue menu selects from registered repositories so the user need not recal
   assert.ok(u.output.includes('2  second'));
   assert.ok(u.output.some(x=>x.includes('Issue #12')));
 });
+
+test('hh produces a token-free handoff for a new or existing device',async()=>{
+  const make=({worker,origin})=>worker+' gets '+origin;
+  const added=ui(['1','Owner/Demo','','https://hooks.example.test','','','y','0'],{onboarding:make});
+  await added.run();
+  const handoff=added.output.find(s=>s.includes('复制结束'));
+  assert.match(handoff,/demo-dev gets https:\/\/hooks.example.test/);
+  assert.doesNotMatch(handoff,/sample-worker-token|sample-webhook-secret/);
+  const separatelyAdded=ui(['2','','','https://hooks.example.test','y','0'],{
+    onboarding:make,ctl:async args=>args[0]==='auth'?{repositories:[{key:'demo'}]}:{token:'not-in-handoff',worker:'demo-dev',activation:'active'},
+  });
+  await separatelyAdded.run();
+  assert.ok(separatelyAdded.output.some(s=>s.includes('demo-dev gets')));
+  const reopened=ui(['7','','https://hooks.example.test','0'],{onboarding:make,
+    ctl:async()=>({workers:[{id:'revoked',revoked:true},{id:'good',wsRepositories:['demo']}]})});
+  await reopened.run();
+  assert.ok(reopened.output.some(s=>s.includes('good gets')));
+  assert.ok(!reopened.output.some(s=>s.includes('revoked')));
+});

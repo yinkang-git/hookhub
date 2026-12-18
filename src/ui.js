@@ -4,12 +4,13 @@ import { closeSync, constants, fstatSync, lstatSync, mkdtempSync, openSync, read
 import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
+import { agentOnboarding } from './agent-prompt.js';
 import { stageUpgrade } from './upgrade-ui.js';
 
 const ctl=fileURLToPath(new URL('./ctl.js',import.meta.url));
 const menu=[
   '', 'HookHub 管理台', '1  添加仓库（可一起创建执行器）', '2  添加执行器',
-  '3  查队列', '4  看状态 / 重新加载配置', '5  凭证与暂停', '6  按 SHA 升级部署', '0  退出',
+  '3  查队列', '4  看状态 / 重新加载配置', '5  凭证与暂停', '6  按 SHA 升级部署', '7  复制 Agent 接入提示词', '0  退出',
 ].join('\n');
 const credentialMenu='1 暂停仓库 · 2 恢复仓库 · 3 轮换 Webhook Secret · 4 轮换执行器 token · 5 注销执行器 · 6 设置 GitHub App · 0 返回';
 const setting=dirname(process.env.HOOKHUB_CONFIG||'/etc/hookhub/hub.json');
@@ -80,7 +81,7 @@ function registrationKey(name) {
 
 const pending=data=>data?.activation && data.activation!=='active';
 
-export async function runMenu({ask,write=console.log,ctl:run=runCtl,upgrade=stageUpgrade,prefs=readPrefs(),remember=savePrefs}) {
+export async function runMenu({ask,write=console.log,ctl:run=runCtl,upgrade=stageUpgrade,prefs=readPrefs(),remember=savePrefs,onboarding=agentOnboarding}) {
   const askValue=async (label,defaultValue='')=>{
     const raw=(await ask(defaultValue ? label+' ['+defaultValue+']：' : label+'：')).trim();
     return raw||defaultValue;
@@ -100,6 +101,11 @@ export async function runMenu({ask,write=console.log,ctl:run=runCtl,upgrade=stag
   const token=result=>{
     changed(result);
     if(result.token)write('执行器 '+result.worker+' 的 token（只显示这一次）\n'+result.token+'\n只交给这台执行器，不放进聊天或仓库。');
+  };
+
+  const printOnboarding=(id,origin)=>{
+    try { write('=== 从下一行开始复制给 Agent（不含 token） ===\n'+onboarding({worker:id,origin})+'\n=== 复制结束 ==='); }
+    catch(error) { write('可从菜单 7 重新生成接入提示词。'+error.message); }
   };
 
   for (;;) {
@@ -131,11 +137,21 @@ export async function runMenu({ask,write=console.log,ctl:run=runCtl,upgrade=stag
         else write('下一步：GitHub → Settings → Webhooks，选 JSON、Issues 和 Pull request reviews。');
         prefs={login:identity.maintainer,origin};
         try { remember(prefs); } catch { write('本次登记不受影响，下次可能需要重填用户名和入口。'); }
-        if (worker!=='-') token(await run(['worker','add',worker,key]));
+        if (worker!=='-') {
+          const addedWorker=await run(['worker','add',worker,key]);
+          token(addedWorker);
+          if(!pending(addedWorker))printOnboarding(worker,origin);
+        }
       } else if (choice==='2') {
         const key=await chooseRepo();
         const name=requireValue(await askValue('执行器名称',key+'-dev'));
-        if (await confirm('给 '+key+' 登记执行器 '+name)) token(await run(['worker','add',name,key]));
+        const origin=await askValue('WebSocket 公网 HTTPS 入口（留空可用菜单 7 补填）',prefs.origin);
+        if (await confirm('给 '+key+' 登记执行器 '+name)) {
+          const addedWorker=await run(['worker','add',name,key]);
+          token(addedWorker);
+          if(!pending(addedWorker) && origin)printOnboarding(name,origin);
+          else write('用菜单 7 生成 Agent 接入提示词。');
+        }
       } else if (choice==='3') {
         const key=await chooseRepo();
         const filter=await askValue('筛选 issue:123 / pr:456 / delivery:ID（留空看最近记录）');
@@ -189,6 +205,16 @@ export async function runMenu({ask,write=console.log,ctl:run=runCtl,upgrade=stag
             write('GitHub App 已保存。以后不用为每个仓库输入 PAT。');
           }
         }
+      } else if (choice==='7') {
+        const state=await run(['auth','status']);
+        const workers=state.workers.filter(w=>!w.revoked && (w.wsRepositories ?? [w.repository]).length);
+        if(!workers.length)throw new Error('没有已启用 WebSocket 订阅的执行器。先选 2 添加，或用菜单 5 → 8 修改订阅。');
+        workers.forEach((worker,index)=>write((index+1)+'  '+worker.id));
+        const selected=await askValue('执行器编号',workers.length===1?'1':'');
+        const worker=workers[Number(selected)-1];
+        if(!/^[1-9][0-9]*$/.test(selected) || !worker)throw new Error('请选择有效的执行器。');
+        const origin=requireValue(await askValue('WebSocket 的公网 HTTPS 入口（如 https://hooks.example.org，不加路径）',prefs.origin));
+        printOnboarding(worker.id,origin);
       } else if (choice==='6') {
         const sha=requireValue(await askValue('待部署的完整 40 位 SHA'));
         write('正在核对 GitHub main 并准备导入包，还不会重启。');
