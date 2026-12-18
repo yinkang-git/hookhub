@@ -41,7 +41,7 @@ export function createWorkerSocket({ registry, store, heartbeatMs=20_000, retryM
     if (!scope.length || (s.job && !scope.includes(s.job.repo))) return null;
     return {scope,repos};
   }
-  function deliver(s) {
+  function deliver(s,empty) {
     if (s.ws.readyState !== WebSocket.OPEN) return;
     const policy = authority(s);
     if (!policy) return s.ws.close(1008, 'worker access changed');
@@ -51,9 +51,9 @@ export function createWorkerSocket({ registry, store, heartbeatMs=20_000, retryM
     for (let i=0; i<scope.length; i++) {
       const index=(s.next+i)%scope.length;
       const repo=scope[index];
-      if (!repos.has(repo) || repos.get(repo).paused) continue;
+      if (empty.has(repo) || !repos.has(repo) || repos.get(repo).paused) continue;
       const job=store.claim(repo,s.id);
-      if (!job) continue;
+      if (!job) { empty.add(repo); continue; }
       s.job={...job,repo};
       s.next=(index+1)%scope.length;
       send(s, { type:'delivery', ...s.job });
@@ -69,8 +69,11 @@ export function createWorkerSocket({ registry, store, heartbeatMs=20_000, retryM
     setImmediate(() => {
       queued=false;
       if (stopped) return;
+      // A miss is shared only within this synchronous sweep. Successful
+      // claims must not hide other jobs in the same repository.
+      const empty=new Set();
       for (const s of sessions.values()) {
-        try { deliver(s); } catch { s.ws.close(1011,'delivery unavailable'); }
+        try { deliver(s,empty); } catch { s.ws.close(1011,'delivery unavailable'); }
       }
     });
   }
