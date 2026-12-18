@@ -28,21 +28,26 @@ export function coordinator(db,{proof,session,policies,git}){
     const row=await proof(worker,signal);
     const p=policy(worker,row);
     const s=row.signal;
+    const prior=stmt('SELECT * FROM tasks WHERE signal=? AND worker=?').get(signal,worker);
     const review=s.kind==='review-signal';
     let previous;
     if(review){
-      check(p.level==='revise'&&stmt('SELECT 1 FROM approvals WHERE worker=? AND signal=? AND expires>?').get(worker,signal,now()),'review-unconfirmed');
+      check(p.level==='revise'&&(prior||stmt('SELECT 1 FROM approvals WHERE worker=? AND signal=? AND expires>?').get(worker,signal,now())),'review-unconfirmed');
       previous=stmt("SELECT * FROM tasks WHERE repo=? AND pr=? AND worker=? AND head=? AND state='submitted'").get(p.repo,s.pull,worker,s.commit);
       check(previous,'unknown-pr');
     }else check(s.kind==='issue-ready-signal');
     const api=await session(p,write);
     const issue=previous?.issue??s.issue;
     const data=await api.issue(issue);
-    const feedback=review?await api.review(previous,s):null;
+    const feedback=review?await api.review(previous,s,prior?.head):null;
     const epoch=review?'review:'+s.review:data.epoch;
     return {p,worker,api,issue,epoch,data,previous,feedback};
   }
   async function start(token,signal){
+    const actor=db.authenticate(token);
+    check(id(signal));
+    const existing=stmt('SELECT * FROM tasks WHERE worker=? AND signal=?').get(actor,signal);
+    if(existing&&!['working','publishing'].includes(existing.state))return {task:existing};
     const {p,worker,api,issue,epoch,data,previous,feedback}=await inspect(token,signal);
     const base=previous?.head??await api.base();
     check(!previous||previous.target===api.target);
@@ -58,11 +63,13 @@ export function coordinator(db,{proof,session,policies,git}){
       const usage=stmt(`SELECT sum(state IN ('working','publishing')) AS running,
         sum(created>=?) AS recent FROM tasks WHERE worker=?`).get(now()-86400000,worker);
       check(usage.running<p.parallel&&usage.recent<p.daily,'budget');
+      const reserved=stmt('SELECT coalesce(sum(cost),0) AS total FROM tasks WHERE repo=? AND created>=?').get(p.repo,now()-86400000).total;
+      check(reserved+(p.reserveCents??0)<=(p.dailyCents??0),'budget');
       const task=randomUUID();
       const branch=previous?.branch??'agent/issue-'+issue+'-'+task;
-      stmt(`INSERT INTO tasks(task,repo,issue,epoch,worker,signal,kind,branch,base,target,state,expires,created,updated,pr)
-        VALUES(?,?,?,?,?,?,?,?,?,?,'working',?,?,?,?)`).run(task,p.repo,issue,epoch,worker,signal,previous?'review':'issue',
-          branch,base,api.target,now()+p.minutes*60000,now(),now(),previous?.pr??null);
+      stmt(`INSERT INTO tasks(task,repo,issue,epoch,worker,signal,kind,branch,base,target,state,expires,created,updated,pr,cost)
+        VALUES(?,?,?,?,?,?,?,?,?,?,'working',?,?,?,?,?)`).run(task,p.repo,issue,epoch,worker,signal,previous?'review':'issue',
+          branch,base,api.target,now()+p.minutes*60000,now(),now(),previous?.pr??null,p.reserveCents??0);
       log(worker,task,'working');
       return find(task);
     });
@@ -105,6 +112,23 @@ export function coordinator(db,{proof,session,policies,git}){
     } finally {busy.delete(t);}
   }
   return {start,submit,expire,
+    async report(token,t,stage){
+      check(['coding','testing','tested'].includes(stage));
+      const task=active(token,t);
+      check(task.state==='working'&&await proof(task.worker,task.signal));
+      return atomic(()=>{
+        active(token,t);
+        const current=stmt("SELECT action FROM audit WHERE task=? AND action LIKE 'progress:%' ORDER BY seq DESC LIMIT 1").get(t);
+        const stages=['progress:coding','progress:testing','progress:tested'];
+        const action='progress:'+stage;
+        check(stages.indexOf(action)>=stages.indexOf(current?.action),'out-of-order');
+        if(current?.action!==action){
+          log(task.worker,t,action);
+          stmt('UPDATE tasks SET updated=? WHERE task=?').run(now(),t);
+        }
+        return {stage};
+      });
+    },
     async checkout(token,t){
       const {p,api,task}=await context(token,t,false);
       const bundle=await git.read(p,task,api.token);

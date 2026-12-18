@@ -51,6 +51,10 @@ test('real socket proof and broker HTTP: ownership, budgets, revocation, retries
   ack(claim(2,issue(8)));
   assert.equal((await call('start',{signal:2})).error,'budget');
   const data={task:task.task};
+  for(const stage of ['coding','coding','testing'])
+    assert.equal((await call('report',{...data,stage})).stage,stage);
+  assert.equal((await call('report',{...data,stage:'coding'})).error,'out-of-order');
+  assert.equal(db.board().audit.filter(a=>a.action==='progress:coding').length,1);
   assert.equal((await call('checkout',data)).head,head);
   r.paused=true;
   assert.equal((await call('submit',data)).error,'no-confirmed-delivery');

@@ -62,9 +62,9 @@ export function github(app,fetcher=fetch){
         check(p.number===task.pr&&p.head.repo?.id===repo&&p.head.ref===task.branch&&p.base.ref===task.target);
         return p;
       },
-      async review(task,signal){
+      async review(task,signal,published){
         const p=await this.pull(task);
-        check(p.state==='open'&&p.head.sha===signal.commit&&task.head===signal.commit&&id(signal.review));
+        check(p.state==='open'&&(p.head.sha===signal.commit||p.head.sha===published)&&task.head===signal.commit&&id(signal.review));
         const review=await get('/pulls/'+task.pr+'/reviews/'+signal.review);
         check(review.id===signal.review&&review.commit_id===task.head&&
           review.state==='CHANGES_REQUESTED'&&policy.maintainers.includes(review.user?.id),'review-unconfirmed');

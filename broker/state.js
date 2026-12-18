@@ -28,6 +28,8 @@ export function openBroker(path,now=Date.now){
       UNIQUE(repo,issue,epoch));
     CREATE INDEX IF NOT EXISTS task_slots ON tasks(worker,state,expires);
     CREATE INDEX IF NOT EXISTS task_recent ON tasks(updated DESC);
+    CREATE INDEX IF NOT EXISTS task_budget ON tasks(repo,created);
+    CREATE INDEX IF NOT EXISTS task_log ON audit(task,seq);
     CREATE TABLE IF NOT EXISTS approvals(signal INTEGER PRIMARY KEY, worker TEXT, expires INTEGER);
     PRAGMA user_version=1;
     COMMIT;`);

@@ -11,6 +11,8 @@
     "level": "notify",
     "parallel": 1,
     "daily": 4,
+    "reserveCents": 100,
+    "dailyCents": 400,
     "minutes": 90
   }]
 }

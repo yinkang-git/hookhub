@@ -8,6 +8,8 @@ export function validatePolicies(list){
     check(name(p.key)&&id(p.repo)&&typeof p.slug==='string'&&p.slug.split('/').length===2&&p.slug.split('/').every(name));
     check(Array.isArray(p.maintainers)&&p.maintainers.length&&p.maintainers.every(id)&&
       typeof p.label==='string'&&p.label.length&&Array.isArray(p.workers)&&p.workers.every(name));
+    check((p.reserveCents===undefined&&p.dailyCents===undefined)||
+      (id(p.reserveCents)&&id(p.dailyCents)&&p.reserveCents<=p.dailyCents));
     check(['notify','start','revise'].includes(p.level)&&id(p.parallel)&&p.parallel<=8&&
       id(p.minutes)&&p.minutes<=480&&id(p.daily)&&p.daily<=100);
   }
@@ -40,7 +42,7 @@ export function createBroker(db,options){
     };
     let worker;
     try{
-      const method=/^\/v1\/broker\/(pair|start|checkout|block|submit)$/.exec(req.url)?.[1];
+      const method=/^\/v1\/broker\/(pair|start|checkout|block|submit|report)$/.exec(req.url)?.[1];
       check(method&&req.method==='POST'&&!req.headers.origin&&req.headers['content-type']==='application/json');
       const token=/^Bearer ([a-f0-9]{64})$/.exec(req.headers.authorization)?.[1];
       if(method!=='pair'){
@@ -62,6 +64,7 @@ export function createBroker(db,options){
         return send(200,{token:db.pair(data.worker,data.code)});
       }
       const result=method==='start'?await jobs.start(token,data.signal):
+        method==='report'?await jobs.report(token,data.task,data.stage):
         method==='checkout'?await jobs.checkout(token,data.task):
         method==='submit'?await jobs.submit(token,data.task,data.bundle):
         jobs.block(token,data.task);

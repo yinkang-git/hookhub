@@ -52,3 +52,25 @@ test('single repository App permissions and latest label actor are verified',asy
   broad=true;
   await assert.rejects(session(policy));
 });
+
+import {coordinator} from '../broker/tasks.js';
+test('cross-device assignment race, rolling repository budget and expiry',async t=>{
+  let time=0;
+  const db=openBroker(':memory:',()=>time);
+  t.after(()=>db.close());
+  const [a,b]=['a','b'].map(w=>db.pair(w,db.invite(w)));
+  const jobs=coordinator(db,{
+    policies:[{repo:42,key:'demo',workers:['a','b'],level:'start',parallel:1,daily:2,
+      reserveCents:50,dailyCents:50,minutes:1}],
+    proof:async(_,n)=>({repo:'demo',signal:{repositoryId:42,kind:'issue-ready-signal',issue:n===3?8:7}}),
+    session:async()=>({base:async()=>'a'.repeat(40),target:'main',issue:async n=>({epoch:String(n)})}),
+  });
+  const results=await Promise.allSettled([jobs.start(a,1),jobs.start(b,2)]);
+  assert.equal(results.filter(x=>x.status==='fulfilled').length,1);
+  assert.equal(db.board().tasks.length,1);
+  time+=60001;jobs.expire();
+  assert.equal(db.board().tasks[0].state,'stale');
+  await assert.rejects(jobs.start(b,3),/budget/);
+  time+=86400000;
+  assert.equal((await jobs.start(b,3)).task.cost,50);
+});

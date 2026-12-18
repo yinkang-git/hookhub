@@ -11,7 +11,7 @@ import {run,unpack,makePack} from '../broker/git.js';
 export function client(identity,fetcher=fetch){
   const {origin,worker}=endpoints(identity.origin,identity.wss);
   return async(method,data)=>{
-    if(!['pair','start','checkout','submit','block'].includes(method))throw Error('Unknown operation');
+    if(!['pair','start','checkout','submit','block','report'].includes(method))throw Error('Unknown operation');
     const res=await fetcher(origin+'/v1/broker/'+method,{
       method:'POST',redirect:'error',signal:AbortSignal.timeout(300000),
       headers:{'content-type':'application/json',...(method==='pair'?{}:{authorization:'Bearer '+identity.token})},
@@ -53,7 +53,7 @@ export function launch(config,job,dir){
     child.on('close',code=>code===0?resolve():reject(Error('Launcher failed')));
     child.stdin.on('error',()=>{});
     child.stdin.end(JSON.stringify({dir,repository:job.slug,issue:job.task.issue,branch:job.task.branch,
-      title:job.issue.title,body:job.issue.body,feedback:job.feedback,deadline:job.task.expires})+'\n');
+      title:job.issue.title,body:job.issue.body,feedback:job.feedback,budgetCents:job.task.cost,deadline:job.task.expires})+'\n');
   });
 }
 
@@ -67,6 +67,8 @@ export async function processEvent({api,inbox,root,event,config,execute=launch})
   const phase=()=>existsSync(marker)?readFileSync(marker,'utf8'):'new';
   const save=value=>{writeFileSync(marker+'.tmp',value,{mode:0o600});renameSync(marker+'.tmp',marker);};
   if(phase()==='new'){
+    await api('report',{task:t.task,stage:'coding'});
+    if(existsSync(work))throw Error('Uncertain checkout');
     await checkout(api,t,work);
     save('running');
     try{await execute(config,job,work);}
@@ -77,6 +79,7 @@ export async function processEvent({api,inbox,root,event,config,execute=launch})
     await api('block',{task:t.task});
     throw Error('inactive');
   }
+  if(t.state==='working')await api('report',{task:t.task,stage:'tested'});
   const result=await submit(api,t,work);
   if(result.state!=='submitted')throw Error('Not submitted');
   inbox.mark(String(event.id));
