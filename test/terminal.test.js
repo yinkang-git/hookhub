@@ -62,3 +62,14 @@ test('subscription edits require confirmation, empty selection disables only WS'
     assert.deepEqual(writes,answer?[['worker','subscriptions','device','-']]:[]);
   }
 });
+
+test('task board never renders leases or token fields, credentials require confirmation',async()=>{
+  const actions=['8','1','9','2','0'],output=[],calls=[];
+  await runMenu({prefs:{},pick:async()=>actions.shift(),write:s=>output.push(s),
+    ask:async s=>s.includes('ID')?'dev':'n',ctl:async()=>state,
+    broker:args=>{calls.push(args);return {devices:[],audit:[],tasks:[
+      {state:'working',worker:'dev',issue:7,repo:1,task:'one',expires:500,token:'masked',lease:'masked'}]};}});
+  assert.deepEqual(calls,[['board']]);
+  assert.match(output.join(' '),/开发中/);
+  assert.doesNotMatch(output.join(' '),/masked/);
+});

@@ -15,6 +15,8 @@ export function agentOnboarding({worker,origin,revision=readRevision()}) {
   const endpoint='wss://'+base.host+'/v1/ws/workers/'+worker;
   const hash=file=>createHash('sha256').update(readFileSync(new URL('../agent/'+file,import.meta.url))).digest('hex');
   return [
+    '**仅接收通知，不会自动唤醒模型。新建 Issue 不触发派工；维护者添加就绪标签后请检查 inbox。**',
+    '目标 '+endpoint+'，公网端口 '+(base.port||'443')+'。非默认端口必须在 HTTPS 入口中明确指定。',
     '请作为我的开发 Agent 接入 HookHub，使用本机受信任的 shell。你不需要 clone HookHub，不需要设置 SSH 隧道，也不绑定 Pi 或其他特定框架。',
     '1. 把下列两个文件下载到用户自己的工具目录，不进业务仓库。下载后先验证 SHA-256；不匹配就停止。读取 SKILL.md，按其步骤使用工具；不支持 Skill 的 Agent 直接把它当操作说明。',
     'receive.mjs: '+sourceRoot+'/'+revision+'/agent/receive.mjs',
