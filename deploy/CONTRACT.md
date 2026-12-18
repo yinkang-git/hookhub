@@ -1,4 +1,4 @@
-# HookHub 契约 v4
+# HookHub 契约 v5
 
 本文是 HookHub 唯一的长期约定。代码、测试、文档与本文冲突时，以本文为准修正；修改本文须走 PR，并按第 9 节更新版本。条款中“必须”“禁止”是硬性要求，“默认”可由部署方按条款允许的方式覆盖。仓库只保存能力、模板和安全基线；站点地址、端口取值、证书、防火墙、DNS、限流参数和凭据由部署方单独管理，不进仓库。
 
@@ -17,7 +17,7 @@
 ## 1. Hub 接收
 
 - **H1** 只接受 `POST /webhooks/<repo-key>`。必须先按原始请求体校验 `X-Hub-Signature-256`（常量时间比较），再解析 JSON，然后核对 `repository.id` 等于登记的数字 ID，`X-GitHub-Delivery` 格式合法。
-- **H2** 只把两类事件转成信号，其余事件返回 202 `ignored`：登记维护者（按数字用户 ID）给开放 Issue 加就绪标签 → `issue-ready-signal`；开放 PR 上提交的 `commented` 或 `changes_requested` Review → `review-signal`，且始终带 `requiresHumanConfirmation: true`。信号不含正文。
+- **H2** 只把两类事件转成信号，其余事件返回 202 `ignored`：登记维护者（按数字用户 ID）给开放 Issue 加就绪标签 → `issue-ready-signal`；开放 PR 上提交的 `commented` 或 `changes_requested` Review → `review-signal`，且始终带 `requiresHumanConfirmation: true`；`commented` 的信号只供通知，不能触发修订（B2）。信号不含正文。
 - **H3** 按（仓库, 投递 ID）和（仓库, 原始请求体 SHA-256）去重；重复返回 202 `duplicate`。
 - **H4** 应用只实施协议级硬上限：Webhook 请求体最大 25 MiB（GitHub 单次投递上限），执行器 HTTP 请求体最大 4 KiB，超出返回 413 并关闭连接；请求头 8 KiB、头部超时 8 秒、整请求超时 10 秒。站点级的请求大小、速率、IP 策略由入口负责（D2）。
 - **H5** 轮换期间同时接受当前与下一把 secret；只有新 secret 签名、Hook ID 匹配的 ping 才能确认轮换完成。
@@ -57,7 +57,7 @@
 ## 5. GitBroker 与自动开发（默认关闭）
 
 - **B1** 开工必要条件同时满足：设备已配对且证明有效；信号已由该设备签收（经 L5 核实）；仓库策略为 `start` 或 `revise`；Broker 向 GitHub 复核仓库 ID、Issue 开放、带就绪标签，且最近一次加该标签的人在维护者名单中。
-- **B2** Review 修订还须：策略为 `revise`、维护者在 15 分钟内单独核准该信号、Review 作者是维护者、PR 当前 head 与上次提交一致。Broker 不批准、不合并 PR。
+- **B2** Review 修订还须：策略为 `revise`、维护者在 15 分钟内单独核准该信号、Broker 向 GitHub 复核该 Review 状态为 `CHANGES_REQUESTED`（`COMMENTED` 等其他状态一律拒绝）、Review 作者是维护者、PR 当前 head 与上次提交一致。Broker 不批准、不合并 PR。
 - **B3** 提交包必须满足：基于授权基础提交的线性历史，最多 32 个提交、每提交最多 200 个路径；只允许普通文件和可执行文件模式；禁止符号链接、子模块和 `.git`、`.github`、`.gitmodules`、`.gitattributes` 路径；压缩包不超过 16 MiB。推送用精确的 `--force-with-lease`：新分支必须原本不存在，修订必须快进。
 - **B4** 只推 `agent/issue-<n>-<task>` 分支，目标为默认分支；不接受客户端指定的远端、API 或分支。
 - **B5** 并发、滚动 24 小时任务数和预算预留按仓库策略限制；预留不等于实际账单。
@@ -105,6 +105,10 @@
 - **V1** 不兼容的改动必须提升对应版本号，并在 PR 中写明兼容性、迁移、回滚和运维影响。兼容的扩展（新增可选字段、新拒绝码）不提升版本号，但同样写入 PR；Broker 新增拒绝码须同时加入 `agent/hgc.mjs` 的客户端白名单，由 `test/failure-codes.test.js` 核对。hgc 已有失败码的改名、拆分或删除属于不兼容改动，PR 须写明受影响的告警规则。
 - **V2** 部署工具拒绝不认识的状态格式；本仓库不提供跨状态格式的自动迁移。
 - **V3** 本契约的修订提升标题中的版本号，并列出与上一版的差异。
+
+## 附：v5 相对 v4 的变化
+
+- **D6** B2 写明 Review 修订只接受 Broker 向 GitHub 复核为 `CHANGES_REQUESTED` 的 Review；H2 注明 `commented` 的 `review-signal` 只供通知。这是把既有实现写进契约，代码行为不变；由 `test/broker.test.js` 验证。其余条款不变。
 
 ## 附：v4 相对 v3 的变化
 
