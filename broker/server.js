@@ -1,5 +1,5 @@
 import http from 'node:http';
-import {check,Denied,id,name} from './state.js';
+import {check,Denied,id,name,digest} from './state.js';
 import {coordinator} from './tasks.js';
 
 export function validatePolicies(list){
@@ -17,8 +17,8 @@ export function validatePolicies(list){
 }
 
 export function proofClient(socketPath){
-  return (worker,signal)=>new Promise((resolve,reject)=>{
-    const req=http.get({...(typeof socketPath==='string'?{socketPath}:socketPath),path:'/proof/'+worker+'/'+signal,signal:AbortSignal.timeout(3000)},res=>{
+  const request=(path,headers)=>new Promise((resolve,reject)=>{
+    const req=http.get({...(typeof socketPath==='string'?{socketPath}:socketPath),path,headers,signal:AbortSignal.timeout(3000)},res=>{
       let body='';
       res.on('data',chunk=>{body+=chunk;});
       res.on('error',reject);
@@ -29,6 +29,15 @@ export function proofClient(socketPath){
     });
     req.on('error',reject);
   });
+  const proof=(worker,signal)=>request('/proof/'+worker+'/'+signal,{});
+  proof.authorize=async(worker,credential,tag)=>{
+    check(name(worker)&&typeof credential==='string'&&/^[a-f0-9]{64}$/.test(credential)&&
+      typeof tag==='string'&&/^[a-f0-9]{64}$/.test(tag));
+    const ok=await request('/identity/'+worker,{'x-hookhub-proof':tag,'x-hookhub-challenge':digest(credential)})
+      .catch(()=>false);
+    check(ok===true,'worker-unverified');
+  };
+  return proof;
 }
 
 export function createBroker(db,options){
@@ -48,6 +57,8 @@ export function createBroker(db,options){
       if(method!=='pair'){
         const device=db.authenticate(token);
         check(!pending.has(device)&&pending.size<8,'busy');
+        await options.proof.authorize(device,token,req.headers['x-hookhub-proof']);
+        check(!pending.has(device)&&pending.size<8,'busy');
         pending.add(device);
         worker=device;
       }
@@ -61,6 +72,7 @@ export function createBroker(db,options){
       const data=JSON.parse(Buffer.concat(chunks).toString());
       if(method==='pair'){
         check(options.policies.some(p=>p.workers.includes(data.worker)));
+        await options.proof.authorize(data.worker,data.code,req.headers['x-hookhub-proof']);
         return send(200,{token:db.pair(data.worker,data.code)});
       }
       const result=method==='start'?await jobs.start(token,data.signal):

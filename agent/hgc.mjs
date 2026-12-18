@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import {createHash,createHmac} from 'node:crypto';
 import {isAbsolute,join,resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {mkdirSync,rmSync,readFileSync,writeFileSync,existsSync,renameSync} from 'node:fs';
@@ -8,18 +9,26 @@ import {endpoints,privatePath,vault} from './vault.mjs';
 import {runSession,inboxAt,tokenFromTty} from './receive.mjs';
 import {run,unpack,makePack} from '../broker/git.js';
 
+// Proof of possession without forwarding the Worker token to the Broker.
+export function workerProof(receiver,worker,credential){
+  const hash=s=>createHash('sha256').update(s).digest('hex');
+  return createHmac('sha256',hash(receiver)).update('hgc-v1/'+worker+'/'+hash(credential)).digest('hex');
+}
+
 export function client(identity,fetcher=fetch){
   const {origin,worker}=endpoints(identity.origin,identity.wss);
   return async(method,data)=>{
     if(!['pair','start','checkout','submit','block','report'].includes(method))throw Error('Unknown operation');
     const res=await fetcher(origin+'/v1/broker/'+method,{
       method:'POST',redirect:'error',signal:AbortSignal.timeout(300000),
-      headers:{'content-type':'application/json',...(method==='pair'?{}:{authorization:'Bearer '+identity.token})},
+      headers:{'content-type':'application/json',
+        'x-hookhub-proof':workerProof(identity.receiver,worker,method==='pair'?data:identity.token),
+        ...(method==='pair'?{}:{authorization:'Bearer '+identity.token})},
       body:JSON.stringify(method==='pair'?{worker,code:data}:data),
     });
     const result=await res.json();
     if(!res.ok)throw Error(['budget','inactive','busy','notify-only','review-unconfirmed','no-confirmed-delivery',
-      'not-ready','not-authorized','already-assigned','denied','remote-changed','forbidden-path'].includes(result.error)?
+      'worker-unverified','not-ready','not-authorized','already-assigned','denied','remote-changed','forbidden-path'].includes(result.error)?
       result.error:'broker-unavailable');
     return result;
   };
@@ -74,11 +83,19 @@ export async function processEvent({api,inbox,root,event,config,execute=launch})
   const job=await api('start',{signal:event.id});
   const t=job.task;
   if(!/^[a-f0-9-]{36}$/.test(t.task))throw Error('Invalid task');
-  if(['submitted','merged','closed'].includes(t.state)){inbox.mark(String(event.id));return t;}
-  if(!['working','publishing'].includes(t.state)||t.expires<=Date.now())throw Error('inactive');
   const work=join(root,t.task), marker=work+'.phase';
+  const finish=result=>{
+    rmSync(work+'.json',{force:true});
+    inbox.mark(String(event.id));
+    rmSync(marker,{force:true});
+    return result;
+  };
+  if(['submitted','merged','closed'].includes(t.state))return finish(t);
+  if(!['working','publishing'].includes(t.state)||t.expires<=Date.now())throw Error('inactive');
   const phase=()=>existsSync(marker)?readFileSync(marker,'utf8'):'new';
   const save=value=>{writeFileSync(marker+'.tmp',value,{mode:0o600});renameSync(marker+'.tmp',marker);};
+  // Never restart paid work once the server has recorded a candidate head.
+  if(t.state==='publishing'&&phase()!=='tested')throw Error('missing-tested-pack');
   if(phase()==='new'){
     await api('report',{task:t.task,stage:'coding'});
     const source=await api('checkout',{task:t.task});
@@ -97,26 +114,25 @@ export async function processEvent({api,inbox,root,event,config,execute=launch})
   if(t.state==='working')await api('report',{task:t.task,stage:'tested'});
   const result=await api('submit',{task:t.task,bundle:JSON.parse(readFileSync(work+'.json','utf8'))});
   if(result.state!=='submitted')throw Error('Not submitted');
-  rmSync(work+'.json',{force:true});
-  inbox.mark(String(event.id));
-  return result;
+  return finish(result);
 }
 
 async function daemon(identity,storage,config){
   const api=client(identity),inbox=inboxAt(identity.wss);
   const cooldown=new Map();
-  let stopping=false;
+  let stopping=false,online=false;
   async function drain(){
     while(!stopping){
+      if(!online){await delay(250);continue;}
       for(const event of inbox.list()){
-        if(stopping)break;
+        if(stopping||!online)break;
         if((cooldown.get(event.id)??0)>Date.now())continue;
         try{
           const result=await processEvent({api,inbox,root:storage.dir,event,config});
           console.log(JSON.stringify({id:event.id,state:result.state,pr:result.pr}));
           cooldown.delete(event.id);
         }catch(e){
-          const code=['review-unconfirmed','not-ready','no-confirmed-delivery','budget','notify-only','inactive','busy','denied'].includes(e.message)?e.message:'check-task';
+          const code=['worker-unverified','review-unconfirmed','not-ready','no-confirmed-delivery','budget','notify-only','inactive','busy','denied'].includes(e.message)?e.message:'check-task';
           cooldown.set(event.id,Date.now()+(code==='no-confirmed-delivery'?5000:60000));
           console.error(JSON.stringify({id:event.id,code}));
         }
@@ -128,8 +144,12 @@ async function daemon(identity,storage,config){
   draining.catch(()=>{console.error('Inbox unavailable');process.exit(1);});
   try{
     for(let failures=0;;){
-      const result=await runSession({inbox,open:()=>new WebSocket(identity.wss,
-        {headers:{Authorization:'Bearer '+identity.receiver}})});
+      const result=await runSession({inbox,emit:event=>{
+        if(event.type==='ready')online=true;
+        if(event.type==='receipt')cooldown.delete(event.id);
+        console.log(JSON.stringify(event));
+      },open:()=>new WebSocket(identity.wss,
+        {headers:{Authorization:'Bearer '+identity.receiver}})}).finally(()=>{online=false;});
       if(result.code===1008)throw Error('Access changed');
       failures=result.ready?0:failures+1;
       if(failures>=5)throw Error('Check WSS endpoint and worker token');
@@ -148,7 +168,7 @@ async function main([cmd,a,b,...extra]){
     console.log('Broker '+info.origin+'  |  Worker '+info.wss);
     const receiver=await tokenFromTty();
     const code=await tokenFromTty('Pairing code');
-    const {token}=await client(info)('pair',code);
+    const {token}=await client({...info,receiver})('pair',code);
     storage.save({...info,receiver,token});
     console.log('Paired');return;
   }

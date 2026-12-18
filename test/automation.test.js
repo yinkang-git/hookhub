@@ -6,14 +6,16 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {proofServer} from '../src/delivery-proof.js';
 import {openStore} from '../src/store.js';
-import {openBroker} from '../broker/state.js';
+import {workerProof} from '../agent/hgc.mjs';
+import {openBroker,digest} from '../broker/state.js';
 import {createBroker,proofClient} from '../broker/server.js';
 
 test('real socket proof and broker HTTP: ownership, budgets, revocation, retries and review',async t=>{
   const root=mkdtempSync(join(tmpdir(),'hh-proof-'));
   let socket=join(root,'s');
   const db=openBroker(':memory:'),store=openStore(':memory:');
-  const w={id:'dev',repo:'demo'},r={id:42};
+  const receiver='a'.repeat(64);
+  const w={id:'dev',tokenHash:digest(receiver),repo:'demo'},r={id:42};
   const proof=proofServer(store,()=>({workers:new Map([['dev',w]]),repos:new Map([['demo',r]])}));
   try{proof.listen(socket);await once(proof,'listening');}
   catch(e){
@@ -33,12 +35,19 @@ test('real socket proof and broker HTTP: ownership, budgets, revocation, retries
   server.listen(0,'127.0.0.1');await once(server,'listening');
   t.after(()=>{server.close();proof.close();store.close();db.close();rmSync(root,{recursive:true,force:true});});
   let token;
-  async function call(method,data){
+  async function call(method,data,key=receiver){
     const res=await fetch('http://127.0.0.1:'+server.address().port+'/v1/broker/'+method,{
-      method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+token},body:JSON.stringify(data)});
+      method:'POST',headers:{'content-type':'application/json',
+        'x-hookhub-proof':workerProof(key,'dev',method==='pair'?data.code:token),authorization:'Bearer '+token},body:JSON.stringify(data)});
     return res.json();
   }
-  token=(await call('pair',{worker:'dev',code:db.invite('dev')})).token;
+  const invitation={worker:'dev',code:db.invite('dev')};
+  assert.equal((await call('pair',invitation,'incorrect')).error,'worker-unverified');
+  token=(await call('pair',invitation)).token;
+  assert.ok(token);
+  w.tokenHash=digest('b'.repeat(64));
+  assert.equal((await call('start',{signal:1})).error,'worker-unverified');
+  w.tokenHash=digest(receiver);
   const issue=n=>({repositoryId:42,issue:n,kind:'issue-ready-signal'});
   const claim=(n,s)=>{store.enqueue('demo','d'+n,'h'+n,s);return store.claim('demo','dev');};
   const ack=j=>store.ack('demo','dev',j.id,j.lease,'done');
