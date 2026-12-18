@@ -5,7 +5,8 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openStore } from '../src/store.js';
-import { createHub, loadRegistry } from '../src/hub.js';
+import http from 'node:http';
+import { createHub, loadRegistry, WEBHOOK_BODY_LIMIT, WORKER_BODY_LIMIT } from '../src/hub.js';
 import { webhookBind } from '../src/settings.js';
 
 const secret = 'a'.repeat(64), token = 'b'.repeat(64), other = 'c'.repeat(64);
@@ -119,17 +120,33 @@ test('registry rejects cross-repo shared Webhook secrets and duplicate executor 
   assert.throws(()=>loadRegistry(w),/Invalid/);
 });
 
-test('the HTTP app does not impose a site-specific body size limit', async t => {
+test('protocol body ceilings: large GitHub payloads pass, oversized bodies get 413', async t => {
   const {hook,worker,base} = await fixture(t);
   const large={...issue,issue:{...issue.issue,body:'x'.repeat(1024*1024+1)}};
   assert.equal((await (await hook(large)).json()).status,'queued');
   const task=await (await worker('claim')).json();
   assert.equal(task.signal.issue,7);
   assert.equal(Object.hasOwn(task.signal,'body'),false);
-  const response=await fetch(base+'/v1/workers/one/claim',{
-    method:'POST',body:'x'.repeat(5000),headers:{authorization:'Bearer '+token},
+  const post=(path,body,headers={})=>new Promise((resolve,reject)=>{
+    // Stream without Content-Length so the size is only known while reading.
+    const req=http.request(base+path,{method:'POST',headers:{'transfer-encoding':'chunked',...headers}},res=>{
+      res.resume(); res.on('end',()=>resolve(res.statusCode));
+    });
+    req.on('error',reject);
+    for (let sent=0; sent<body; sent+=65536) req.write(Buffer.alloc(Math.min(65536,body-sent),120));
+    req.end();
   });
-  assert.equal(response.status,400); // claim requires an empty body, regardless of size
+  const signed={'x-hub-signature-256':'sha256='+'0'.repeat(64),'x-github-delivery':'big','x-github-event':'issues'};
+  assert.equal(await post('/webhooks/sandbox',WEBHOOK_BODY_LIMIT+1,signed),413);
+  assert.equal(await post('/v1/workers/one/claim',WORKER_BODY_LIMIT+1,{authorization:'Bearer '+token}),413);
+  const declared=await fetch(base+'/webhooks/sandbox',{method:'POST',body:'x'.repeat(WEBHOOK_BODY_LIMIT+1),headers:signed});
+  assert.equal(declared.status,413);
+  const small=await fetch(base+'/v1/workers/one/claim',{
+    method:'POST',body:'x'.repeat(WORKER_BODY_LIMIT),headers:{authorization:'Bearer '+token},
+  });
+  assert.equal(small.status,400); // within the ceiling, but claim accepts only an empty or kind filter
+  const unauthenticated=await post('/v1/workers/one/claim',WORKER_BODY_LIMIT+1,{authorization:'Bearer '+other});
+  assert.equal(unauthenticated,401); // credentials are checked before any body is read
 });
 
 test('secondary listener requires an explicit private IPv4 address', () => {

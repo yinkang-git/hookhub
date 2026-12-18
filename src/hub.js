@@ -42,9 +42,18 @@ export function loadRegistry(config) {
   return { repos, workers };
 }
 
-async function readBody(req) {
+// Protocol ceilings only (contract H4). Site-specific limits stay at the ingress.
+export const WEBHOOK_BODY_LIMIT = 25 * 1024 * 1024; // GitHub's maximum delivery size
+export const WORKER_BODY_LIMIT = 4096;
+async function readBody(req, limit) {
+  if (Number(req.headers['content-length']) > limit) throw fail(413);
   const parts = [];
-  for await (const part of req) parts.push(part);
+  let size = 0;
+  for await (const part of req) {
+    size += part.length;
+    if (size > limit) throw fail(413);
+    parts.push(part);
+  }
   return Buffer.concat(parts);
 }
 function decode(raw) {
@@ -86,7 +95,7 @@ export function createHub({ config, registry, store, webhookOnly = false, revisi
         if (!r) throw fail(404);
         const signature = /^sha256=([a-f0-9]{64})$/.exec(req.headers['x-hub-signature-256'] ?? '')?.[1];
         if (!signature) throw fail(401);
-        const raw = await readBody(req);
+        const raw = await readBody(req, WEBHOOK_BODY_LIMIT);
         const validWith=secret=>equalHex(signature,createHmac('sha256',secret).update(raw).digest('hex'));
         const acceptedCurrent=validWith(r.secret);
         const acceptedNext=!acceptedCurrent && r.rotation && validWith(r.rotation.nextSecret);
@@ -106,7 +115,7 @@ export function createHub({ config, registry, store, webhookOnly = false, revisi
       if (work && !webhookOnly) {
         const w = workers.get(work[1]);
         if (!w || w.revoked || !tokenMatches(req.headers.authorization,w.tokenHash)) throw fail(401);
-        const raw = await readBody(req);
+        const raw = await readBody(req, WORKER_BODY_LIMIT);
         if (work[2] === 'claim') {
           const filter = raw.length ? decode(raw) : null;
           if (filter && (Object.keys(filter).length!==1 || filter.kind!=='issue-ready-signal')) throw fail(400);

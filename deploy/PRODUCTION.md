@@ -1,12 +1,12 @@
 # 生产环境：HookHub 与 HTTPS 入口
 
-[契约 v2](CONTRACT.md) 是边界定义，[版本部署](RELEASES.md) 负责安装和回滚服务。HookHub 不申请证书，不改 DNS 或防火墙，不管理任何代理的配置或进程。
+[契约 v3](CONTRACT.md) 是边界定义（监听见 L1–L5），[版本部署](RELEASES.md) 负责安装和回滚服务。HookHub 不申请证书，不改 DNS 或防火墙，不管理任何代理的配置或进程。
 
 ## HookHub 侧
 
 - 服务器本地 `service.env` 可设置 `HOOKHUB_PORT`；默认服务是回环 HTTP。根据需要设置 `HOOKHUB_WEBHOOK_BIND` 增加私网 Webhook 监听。额外地址不提供 `/healthz` 或执行器 API。
 - 入口实现由部署方自选。公网 Webhook 必须使用部署方管理的 HTTPS 入口，不直接发布应用 HTTP 端口。
-- 入口只公开必要的 `POST /webhooks/<repo-key>`，原样转发正文和 `X-GitHub-Event`、`X-GitHub-Delivery`、`X-Hub-Signature-256`，并对请求体和请求速率设限。禁止把健康检查或旧 HTTP 执行器接口暴露到公网；不要记录正文或鉴权头。
+- 入口只公开必要的 `POST /webhooks/<repo-key>`，原样转发正文和 `X-GitHub-Event`、`X-GitHub-Delivery`、`X-Hub-Signature-256`，并按站点需要对请求体和请求速率设限；应用自身只拒绝超过协议上限的请求体（契约 H4：Webhook 25 MiB，执行器 HTTP 4 KiB），这不能代替入口限制。禁止把健康检查或旧 HTTP 执行器接口暴露到公网；不要记录正文或鉴权头。
 - 启用 HTTPS 入口后，用隔离仓库验收真实投递、签名和去重。本机健康检查不等于公网可达。
 
 ## 可选：远程执行器 WebSocket
