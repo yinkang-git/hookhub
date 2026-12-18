@@ -3,7 +3,7 @@ import {spawn} from 'node:child_process';
 import {mkdtempSync,readFileSync,rmSync} from 'node:fs';
 import {join,isAbsolute} from 'node:path';
 import {tmpdir} from 'node:os';
-import {run,unpack,makePack} from '../broker/git.js';
+import {run,unpack,makePack,validate} from '../broker/git.js';
 
 function step(cwd,command,deadline,input=''){
   const [file,...args]=command;
@@ -11,7 +11,10 @@ function step(cwd,command,deadline,input=''){
   const timeout=deadline-Date.now();
   if(!(timeout>0&&timeout<=28800000))throw Error('Expired');
   return new Promise((resolve,reject)=>{
-    const child=spawn(file,args,{cwd,timeout,killSignal:'SIGKILL',windowsHide:true,
+    // Test tools do not need the model provider environment.
+    const env=input?process.env:Object.fromEntries(['PATH','SystemRoot','TEMP','TMP','TMPDIR','LANG','LC_ALL','TZ']
+      .filter(k=>process.env[k]!==undefined).map(k=>[k,process.env[k]]));
+    const child=spawn(file,args,{cwd,env,timeout,killSignal:'SIGKILL',windowsHide:true,
       stdio:['pipe','ignore','ignore']});
     child.on('error',reject);
     child.stdin.on('error',()=>{});
@@ -44,10 +47,21 @@ async function main(){
     await step(dir,profile.agent,deadline,prompt+JSON.stringify(task)+'\n');
     const head=(await run(dir,['rev-parse','HEAD'])).toString().trim();
     if(head===bundle.head)throw Error('No commit');
-    await step(dir,profile.test,deadline);
-    if((await run(dir,['status','--porcelain'])).length||
-      (await run(dir,['rev-parse','HEAD'])).toString().trim()!==head)throw Error('Dirty after test');
-    process.stdout.write(JSON.stringify(await makePack(dir,head,bundle.head)));
+    // Test exactly the candidate that will be returned, without the agent's
+    // ignored files, working tree edits, hooks or local Git configuration.
+    const candidate=await makePack(dir,head,bundle.head);
+    const clean=mkdtempSync(join(tmpdir(),'hgc-test-'));
+    try{
+      await run(clean,['init','--template=','.']);
+      await unpack(clean,bundle);
+      await unpack(clean,candidate);
+      await validate(clean,bundle.head,head);
+      await run(clean,['checkout','-b',branch,head]);
+      await step(clean,profile.test,deadline);
+      if((await run(clean,['status','--porcelain'])).length||
+        (await run(clean,['rev-parse','HEAD'])).toString().trim()!==head)throw Error('Dirty after test');
+      process.stdout.write(JSON.stringify(candidate));
+    }finally{rmSync(clean,{recursive:true,force:true});}
   }finally{rmSync(dir,{recursive:true,force:true});}
 }
 main().catch(()=>{console.error('Isolated development or tests failed');process.exitCode=1;});

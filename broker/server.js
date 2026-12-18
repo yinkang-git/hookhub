@@ -57,10 +57,9 @@ export function createBroker(db,options){
       if(method!=='pair'){
         const device=db.authenticate(token);
         check(!pending.has(device)&&pending.size<8,'busy');
-        await options.proof.authorize(device,token,req.headers['x-hookhub-proof']);
-        check(!pending.has(device)&&pending.size<8,'busy');
         pending.add(device);
         worker=device;
+        await options.proof.authorize(device,token,req.headers['x-hookhub-proof']);
       }
       const chunks=[];
       let size=0;
@@ -69,7 +68,12 @@ export function createBroker(db,options){
         check(size<=(method==='submit'?23*1024*1024:2048),'size-limit');
         chunks.push(chunk);
       }
-      const data=JSON.parse(Buffer.concat(chunks).toString());
+      let data;
+      try{data=JSON.parse(Buffer.concat(chunks).toString());}
+      catch{throw new Denied('invalid-json');}
+      check(data&&typeof data==='object'&&!Array.isArray(data),'invalid-request');
+      if(!['pair','start'].includes(method))
+        check(typeof data.task==='string'&&/^[a-f0-9-]{36}$/.test(data.task),'invalid-task');
       if(method==='pair'){
         check(options.policies.some(p=>p.workers.includes(data.worker)));
         await options.proof.authorize(data.worker,data.code,req.headers['x-hookhub-proof']);
@@ -83,7 +87,10 @@ export function createBroker(db,options){
       send(200,result);
     }catch(e){
       const reason=e instanceof Denied?e.message:'unavailable';
-      if(worker&&!['no-confirmed-delivery','notify-only','review-unconfirmed','budget'].includes(reason))db.log(worker,null,'request:'+reason);
+      if(worker&&!['no-confirmed-delivery','notify-only','review-unconfirmed','budget'].includes(reason)){
+        try{db.log(worker,null,'request:'+reason);}
+        catch{console.error('Broker audit unavailable');}
+      }
       send(e instanceof Denied?403:503,{error:reason});
     }finally{if(worker)pending.delete(worker);}
   });

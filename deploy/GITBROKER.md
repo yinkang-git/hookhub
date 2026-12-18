@@ -27,6 +27,8 @@ ReadWritePaths=/run/hookhub-proof
 
 ## 接口与状态
 
+客户端与 Broker、Hub 必须使用同一新版快照。代理须原样保留 Authorization 和 X-HookHub-Proof，并对两者及所有请求正文脱敏。X-HookHub-Proof 是敏感的设备证明，必须与凭据同等保护。所有调用先通过私有 Socket 核对 Worker 当前令牌对应的证明。配对时证明绑定一次性码，其他调用绑定设备凭据；Worker token 明文只发送给原 WSS 入口。轮换后旧客户端无法继续调用，请先撤销设备，再用新令牌和新配对码重新配对。旧版 Broker 客户端缺少证明时会被拒绝。普通 listen 不受影响。
+
 所有接口前缀 /v1/broker/，仅接受 application/json。除 pair 外统一使用 Authorization Bearer 设备凭据。无透传 URL、无任意命令接口。任务 UUID 只作索引，必须核对设备身份。
 
 | 操作 | 输入 | 语义 |

@@ -218,7 +218,8 @@ async function main(args) {
     const result=await runSession({open:()=>new WebSocket(endpoint,{headers:{Authorization:'Bearer '+token}}),inbox,emit});
     if(result.code===1008)throw new Error('Worker access changed. Ask the administrator to check subscriptions or rotate the token.');
     failures=result.ready?0:failures+1;
-    if(failures>=5)throw new Error('Could not connect. Check the WSS route, certificate and worker credential.');
+    if(failures>=5)throw new Error('WSS 未连接，目标端口 '+(new URL(endpoint).port||'443')+
+      '。非默认公网端口请在入口中写明。请用 doctor 检查证书、路由和执行器授权。');
     await delay(Math.min(20_000,1000*(2**failures)) + Math.random()*300);
   }
 }

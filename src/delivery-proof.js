@@ -22,7 +22,9 @@ export function proofServer(store,registry){
     if(m&&req.method==='GET'){
       const {workers,repos}=registry();
       const w=workers.get(m[1]);
-      const row=w&&!w.revoked&&store.delivered(w.id,Number(m[2]));
+      let row;
+      try{row=w&&!w.revoked&&store.delivered(w.id,Number(m[2]));}
+      catch{res.writeHead(503);return res.end();}
       const repo=row&&repos.get(row.repo);
       if(repo&&!repo.paused&&wsRepositories(w).includes(row.repo)&&repo.id===row.signal.repositoryId){
         res.writeHead(200,{'content-type':'application/json','cache-control':'no-store'});

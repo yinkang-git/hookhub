@@ -23,10 +23,11 @@ test('runner transfers Git objects only; retries submission without restarting t
     const input=fs.readFileSync(0,'utf8');
     if(!input.includes('example/demo')||input.includes('never-include'))process.exit(9);
     fs.writeFileSync('answer','42');
+    fs.writeFileSync('agent-only','never include this in the test workspace');
     execFileSync('git',['add','answer']);
     execFileSync('git',['commit','-m','test']);
   `];
-  const profile={agent,test:[process.execPath,'-e',"if(require('fs').readFileSync('answer','utf8')!=='42')process.exit(1)"]};
+  const profile={agent,test:[process.execPath,'-e',"if(require('fs').existsSync('agent-only')||require('fs').readFileSync('answer','utf8')!=='42')process.exit(1)"]};
   const configure=()=>writeFileSync(path,JSON.stringify({repositories:{'example/demo':profile}}));
   configure();
   const config={launcher:process.execPath,args:[fileURLToPath(new URL('../agent/runner.mjs',import.meta.url)),path]};
@@ -71,4 +72,21 @@ test('publishing without a saved pack cannot restart paid work; lost final recei
   assert.equal(marked,true);
   const {readdirSync}=await import('node:fs');
   assert.deepEqual(readdirSync(root),[]);
+});
+
+test('client binds the right proof to each request and never forwards the Worker token',async()=>{
+  const {client,workerProof}=await import('../agent/hgc.mjs');
+  const id={origin:'https://broker.example.org',wss:'wss://example.org:8443/v1/ws/workers/dev',
+    receiver:'a'.repeat(64),token:'b'.repeat(64)};
+  const code='c'.repeat(64);
+  const api=client(id,async(url,opts)=>{
+    const pair=url.endsWith('/pair');
+    assert(!JSON.stringify(opts).includes(id.receiver));
+    assert.equal(opts.headers['x-hookhub-proof'],workerProof(id.receiver,'dev',pair?code:id.token));
+    assert.equal(opts.headers.authorization,pair?undefined:'Bearer '+id.token);
+    assert.equal(opts.redirect,'error');
+    return Response.json({});
+  });
+  await api('pair',code);
+  await api('start',{signal:1});
 });
