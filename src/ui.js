@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
 import { agentOnboarding } from './agent-prompt.js';
-import { home, admin, terminal, summary } from './terminal.js';
+import { home, admin, terminal, summary, overview } from './terminal.js';
 import { board,manage,brokerCommand } from './broker-ui.js';
 import { stageUpgrade } from './upgrade-ui.js';
 
@@ -82,19 +82,46 @@ function registrationKey(name) {
 }
 
 const pending=data=>data?.activation && data.activation!=='active';
+const workerPattern=/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
-export async function runMenu({ask,pick,broker=brokerCommand,write=console.log,ctl:run=runCtl,upgrade=stageUpgrade,prefs=readPrefs(),remember=savePrefs,onboarding=agentOnboarding}) {
+// Suggest a worker ID that is neither active nor revoked (revoked IDs stay reserved).
+export function freeWorkerName(status,key) {
+  const taken=new Set((status?.workers??[]).map(w=>w.id));
+  const base=(key+'-dev').slice(0,60);
+  if (!taken.has(base)) return base;
+  for (let n=2;;n++) if (!taken.has(base+'-'+n)) return base+'-'+n;
+}
+
+export function workerNameProblem(status,name) {
+  if (!workerPattern.test(name)) return '执行器名称只能用英文字母、数字、点、下划线和连字符（最多 64 位，以字母或数字开头）。';
+  const existing=(status?.workers??[]).find(w=>w.id===name);
+  if (existing?.revoked) return '执行器 '+name+' 已注销，名称不可复用，请换一个名称。';
+  if (existing) return '执行器 '+name+' 已存在。要给它换新 token，请用菜单 5 → 4 轮换。';
+  return null;
+}
+const readOnly=args=>(args[0]==='auth' && args[1]==='status') || args[0]==='resolve' || args[0]==='queue';
+
+export async function runMenu({ask,pick,confirm:choose,broker=brokerCommand,write=console.log,ctl,upgrade=stageUpgrade,prefs=readPrefs(),remember=savePrefs,onboarding=agentOnboarding}) {
+  // Each ctl call starts a Node process. Reuse one registry snapshot per menu
+  // action and drop it after anything that may change the registry.
+  const runCommand=ctl??runCtl;
+  let snapshot=null;
+  const run=async (args,options)=>{
+    if (args[0]==='auth' && args[1]==='status') return snapshot??=await runCommand(args,options);
+    try { return await runCommand(args,options); }
+    finally { if (!readOnly(args)) snapshot=null; }
+  };
   const askValue=async (label,defaultValue='')=>{
-    const raw=(await ask(defaultValue ? label+' ['+defaultValue+']：' : label+'：')).trim();
+    const raw=(await ask(defaultValue ? label+' ['+defaultValue+']：' : label+'：',{label,defaultValue})).trim();
     return raw||defaultValue;
   };
-  const confirm=async question=>/^y(?:es)?$/i.test((await ask(question+' [y/N]：')).trim());
+  const confirm=choose ?? (async question=>/^y(?:es)?$/i.test((await ask(question+' [y/N]：')).trim()));
   const requireValue=value=>{if(!value)throw new Error('未填写，已返回菜单。');return value;};
   const chooseRepo=async ()=>{
     const {repositories}=await run(['auth','status']);
     if (!repositories.length) throw new Error('还没有仓库。先选 1 添加。');
     if(pick){
-      const value=await pick('选择仓库',repositories.map((r,i)=>[String(i+1),r.key,r.paused?'已暂停':'启用']),
+      const value=await pick('选择仓库',repositories.map((r,i)=>[String(i+1),r.key,(r.paused?'已暂停':'启用')+(r.id?'  ·  ID '+r.id:'')]),
         '已登记仓库  /  '+repositories.length);
       if(value==='0')return null;
       return repositories[Number(value)-1].key;
@@ -109,7 +136,10 @@ export async function runMenu({ask,pick,broker=brokerCommand,write=console.log,c
     if(!pick)return requireValue(await askValue('执行器名称'));
     const workers=status.workers.filter(w=>!w.revoked);
     if(!workers.length)throw new Error('没有可用的执行器。');
-    const selected=await pick('选择执行器',workers.map((w,i)=>[String(i+1),w.id,'主仓库 '+w.repository]));
+    const selected=await pick('选择执行器',workers.map((w,i)=>{
+      const scope=w.wsRepositories??[w.repository];
+      return [String(i+1),w.id,'主仓库 '+w.repository+'  ·  '+(scope.length?'订阅 '+scope.join('、'):'未开启 WebSocket')];
+    }),'已登记执行器  /  '+workers.length);
     return selected==='0'?null:workers[Number(selected)-1].id;
   };
   const changed=result=>write(pending(result)?'已保存，服务尚未确认生效。请用菜单 4 重试，不要重复登记。':'已生效。');
@@ -132,10 +162,11 @@ export async function runMenu({ask,pick,broker=brokerCommand,write=console.log,c
 
   for (;;) {
     let choice;
+    snapshot=null;
     if(pick){
       let status;
       try { status=await run(['auth','status']); } catch { /* first setup or inaccessible registry */ }
-      choice=await pick('管理台',home,summary(status));
+      choice=await pick('管理台',home,summary(status),undefined,{panel:overview(status)});
     } else {
       write(menu);
       choice=await askValue('选择');
@@ -149,8 +180,9 @@ export async function runMenu({ask,pick,broker=brokerCommand,write=console.log,c
         const login=requireValue(await askValue('维护者 GitHub 用户名',prefs.login||repo.split('/')[0]));
         const origin=requireValue(await askValue('公网 HTTPS 入口',prefs.origin));
         const key=requireValue(await askValue('仓库简称',registrationKey(repo)));
-        const worker=await askValue('执行器名称（输入 - 跳过）',key+'-dev');
         const state=await run(['auth','status']);
+        const worker=await askValue('执行器名称（输入 - 跳过）',freeWorkerName(state,key));
+        if (worker!=='-' && workerNameProblem(state,worker)) throw new Error(workerNameProblem(state,worker));
         const identity=await run(['resolve',repo,login]);
         const auto=Boolean(state.githubAppId);
         write('仓库：'+identity.repository+'；维护者：'+identity.maintainer+'；执行器：'+(worker==='-'?'跳过':worker));
@@ -176,7 +208,10 @@ export async function runMenu({ask,pick,broker=brokerCommand,write=console.log,c
       } else if (choice==='2') {
         const key=await chooseRepo();
         if(!key)continue;
-        const name=requireValue(await askValue('执行器名称',key+'-dev'));
+        const status=await run(['auth','status']);
+        const name=requireValue(await askValue('执行器名称',freeWorkerName(status,key)));
+        const problem=workerNameProblem(status,name);
+        if (problem) throw new Error(problem);
         const origin=await askValue('WebSocket 公网 HTTPS 入口（非 443 请写端口）',prefs.wsOrigin||prefs.origin);
         if (await confirm('给 '+key+' 登记执行器 '+name)) {
           const addedWorker=await run(['worker','add',name,key]);
@@ -279,6 +314,7 @@ export async function runMenu({ask,pick,broker=brokerCommand,write=console.log,c
       } else write('请选择菜单编号，或输入 0 退出。');
     } catch (error) {
       if (error.name==='AbortError') return;
+      if (error.name==='CancelError') continue;
       write('未完成：'+error.message);
     }
   }
