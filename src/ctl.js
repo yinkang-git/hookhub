@@ -5,7 +5,7 @@ import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFi
 import { dirname, isAbsolute, join, normalize } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { applyRegistry, awaitRotationPing, MAX_REGISTRY_BYTES } from './runtime-registry.js';
-import { loadRegistry } from './hub.js';
+import { loadRegistry, wsRepositories } from './hub.js';
 import { takeIssue } from './take-task.js';
 import { githubWebhookAdmin } from './github-webhook.js';
 import { installationToken, loadAppCredential, saveAppCredential, verifyAppIdentity } from './github-app.js';
@@ -18,6 +18,7 @@ hookhubctl repo rotate <key> <owner/repo> <https-origin>
 hookhubctl repo pause|resume <key>
 hookhubctl worker add <id> <repo-key>
 hookhubctl worker rotate|revoke <id>
+hookhubctl worker subscriptions <id> <repo-key>...  (use - to turn off WebSocket access)
 hookhubctl auth app-set <numeric-app-id>
 hookhubctl auth status
 hookhubctl resolve <owner/repo> <maintainer-login>
@@ -248,7 +249,17 @@ async function run(args) {
     const app=uid===0 ? loadAppCredential(appPath) : null;
     result={githubAppId:app?.appId??null,
       repositories:config.repositories.map(r=>({key:r.key,id:r.id,paused:Boolean(r.paused),rotationPending:Boolean(r.rotation)})),
-      workers:config.workers.map(w=>({id:w.id,repository:w.repo,revoked:Boolean(w.revoked)}))};
+      workers:config.workers.map(w=>({id:w.id,repository:w.repo,wsRepositories:wsRepositories(w),revoked:Boolean(w.revoked)}))};
+  } else if (command==='worker' && action==='subscriptions' && values.length>=2) {
+    const [id,...keys]=values;
+    result=await changeConfig(config=>{
+      const worker=config.workers.find(w=>w.id===id && !w.revoked);
+      if (!worker) throw new Error('No active worker with this ID.');
+      const scope=keys.length===1 && keys[0]==='-' ? [] : keys;
+      for (const key of scope) registered(config,key);
+      worker.wsRepos=scope;
+      return {worker:id,wsRepositories:scope};
+    });
   } else if (command==='worker' && ['rotate','revoke'].includes(action) && values.length===1) {
     const [id]=values;
     result=await changeConfig(config=>{

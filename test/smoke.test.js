@@ -83,3 +83,37 @@ test('systemd launcher stages a 0440 credential into private runtime config and 
   assert.equal(statSync(state).mode & 0o777,0o600);
   assert.equal((await fetch('http://127.0.0.1:'+port+'/healthz')).status,200);
 });
+
+test('main enables an independent WebSocket port when configured and shuts down with a connected worker',
+  {timeout:10000},async t=>{
+    const dir=mkdtempSync(join(tmpdir(),'hookhub-ws-main-'));
+    const reserved=[createServer(),createServer()];
+    await Promise.all(reserved.map(s=>{s.listen(0,'127.0.0.1');return once(s,'listening');}));
+    const [port,wsPort]=reserved.map(s=>s.address().port);
+    await Promise.all(reserved.map(s=>new Promise(resolve=>s.close(resolve))));
+    const config=join(dir,'hub.json'),state=join(dir,'state.sqlite');
+    const token=randomBytes(32).toString('hex');
+    writeFileSync(config,JSON.stringify({
+      repositories:[{id:321,key:'demo',secret:randomBytes(32).toString('hex'),readyLabel:'可开发',maintainers:[42]}],
+      workers:[{id:'dev',repo:'demo',tokenHash:createHash('sha256').update(token).digest('hex')}],
+    }),{mode:0o600});
+    const main=spawn(process.execPath,['src/main.js'],{env:{
+      PATH:process.env.PATH,HOOKHUB_PORT:String(port),HOOKHUB_WS_PORT:String(wsPort),
+      HOOKHUB_CONFIG:config,HOOKHUB_STATE:state,
+    },stdio:['ignore','pipe','pipe']});
+    t.after(async()=>{
+      if(main.exitCode===null && main.signalCode===null){
+        const exited=once(main,'exit');main.kill('SIGKILL');await exited;
+      }
+      rmSync(dir,{recursive:true,force:true});
+    });
+    await Promise.race([once(main.stdout,'data'),once(main,'exit').then(()=>assert.fail('Hub quit early'))]);
+    const socket=new WebSocket(`ws://127.0.0.1:${wsPort}/v1/ws/workers/dev`,{headers:{Authorization:'Bearer '+token}});
+    const [msg]=await once(socket,'message');
+    assert.deepEqual(JSON.parse(msg.data),{type:'ready',protocol:1});
+    assert.equal((await fetch('http://127.0.0.1:'+port+'/healthz')).status,200);
+    assert.equal((await fetch('http://127.0.0.1:'+wsPort+'/healthz')).status,404);
+    const stopped=once(main,'exit');
+    main.kill('SIGTERM');
+    assert.deepEqual(await stopped,[0,null]);
+  });
