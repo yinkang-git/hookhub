@@ -21,3 +21,9 @@ HookHub 只推送信号，不执行代码。开发机上的客户端主动出站
 把提示词交给有 shell 的 Agent。它下载并验证独立的 [receive.mjs](../agent/receive.mjs) 和 [SKILL.md](../agent/SKILL.md)，无需 clone 仓库、npm 安装或 SSH。工具依赖 Node.js 24+；不支持 Skill 的 Agent 把 Markdown 当说明即可。操作员只需在本机接收器的隐藏输入框输入一次 token（每次重启接收器重新输入，默认不保存）。`listen` 连续接收并保存到本机个人目录，`inbox` 列出未处理事件，`mark` 标记本地已处理。请从当前用户专用终端运行，不把凭据交给模型。
 
 这一版没有硬绑定任何 Agent；纯网页对话如果没有 shell 或本机工具接入，仍不能仅靠提示词常驻收消息。工具不负责唤醒 Agent、调用模型、修改仓库或管理 GitHub 凭据。
+
+## 可选诊断
+
+- `node receive.mjs status <wss-url>` 只读本地未处理数量与 Node 版本，不联网、不需要令牌。首次运行会初始化本地目录。
+- `node receive.mjs doctor <wss-url>` 仅对管理员确认的入口运行，在终端隐藏输入令牌。通过同域 HTTPS HEAD 检查身份、订阅数量和现有连接，不领取消息、不重定向。失败退出码为 1。订阅数包括暂停仓库。connected 只表示该身份有连接，不能证明本机进程正常。
+- 旧 Hub 或仅转发 Upgrade 的网关可以继续用 listen。诊断成功也必须等 listen 收到 ready，才表示握手成功。

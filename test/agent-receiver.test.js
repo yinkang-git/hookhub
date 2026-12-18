@@ -65,3 +65,32 @@ test('stock Node receiver uses actual WebSocket authentication, saves before ack
     assert.equal(readFileSync(join(inbox.path,'1.json'),'utf8').includes(token),false);
     if(process.platform!=='win32')assert.equal(statSync(join(inbox.path,'1.json')).mode&0o777,0o600);
   });
+
+test('diagnostics suppress arbitrary headers and refuse ambiguous responses',async()=>{
+  const {diagnosis,probeFailure}=await import('../agent/receive.mjs');
+  for(const status of [200,204,301,401,403,404,409,503]){
+    const result=diagnosis(status,{'x-hookhub-worker':'private-value'});
+    assert.equal(result.ok,false);
+    assert.ok(!JSON.stringify(result).includes('private-value'));
+  }
+  const result=diagnosis(204,{'x-hookhub-worker':'connected','x-hookhub-subscriptions':'2'});
+  assert.equal(result.connected,true);
+  assert.equal(result.subscriptions,2);
+  assert.match(probeFailure('ERR_TLS_CERT_ALTNAME_INVALID').message,/TLS/);
+  assert.match(probeFailure('ENOTFOUND').message,/DNS/);
+});
+
+test('status reports only offline pending count and runtime',async t=>{
+  const {execFileSync}=await import('node:child_process');
+  const {fileURLToPath}=await import('node:url');
+  const home=mkdtempSync(join(tmpdir(),'hookhub-status-'));
+  t.after(()=>rmSync(home,{recursive:true,force:true}));
+  const inbox=inboxAt(ENDPOINT,home);
+  inbox.keep({id:5,repo:'local'});
+  const status=()=>JSON.parse(execFileSync(process.execPath,
+    [fileURLToPath(new URL('../agent/receive.mjs',import.meta.url)),'status',ENDPOINT],
+    {env:{...process.env,HOME:home,USERPROFILE:home}}));
+  assert.deepEqual(status(),{node:process.versions.node,pending:1});
+  inbox.mark('5');
+  assert.equal(status().pending,0);
+});

@@ -135,3 +135,31 @@ test('reconnect resumes unacknowledged events and changing scope or token ends a
   assert.equal((await revoked)[0].code,1008);
   assert.equal(await f.upgrade(f.port,'/v1/ws/workers/agent',{Authorization:'Bearer '+f.token}),401);
 });
+
+test('HEAD diagnostics are scoped and never claim or replace a session',options,async t=>{
+  const f=await fixture(t);
+  const url='http://127.0.0.1:'+f.port+'/v1/ws/workers/agent';
+  const check=(token=f.token,more={})=>fetch(url,{method:'HEAD',
+    headers:{Authorization:'Bearer '+token,...more}});
+  await f.hook(0,'issues',42);
+  assert.equal((await check(f.other)).status,401);
+  assert.equal((await check(f.token,{Origin:'https://example.test'})).status,403);
+  const response=await check();
+  assert.equal(response.status,204);
+  assert.equal(response.headers.get('x-hookhub-worker'),'available');
+  assert.equal(response.headers.get('x-hookhub-subscriptions'),'2');
+  assert.equal(response.headers.get('cache-control'),'no-store');
+  const a=f.connect();
+  assert.equal((await a.next()).type,'ready');
+  const delivery=await a.next();
+  assert.equal(delivery.attempt,1);
+  assert.equal((await check()).headers.get('x-hookhub-worker'),'connected');
+  a.ws.send(JSON.stringify({type:'ack',id:delivery.id,lease:delivery.lease,outcome:'done'}));
+  assert.equal((await a.next()).ok,true);
+  f.config.workers[0].wsRepos=[];
+  f.reload();
+  assert.equal((await check()).status,409);
+  f.config.workers[0].revoked=true;
+  f.reload();
+  assert.equal((await check()).status,401);
+});
