@@ -50,7 +50,7 @@ test('runner transfers Git objects only; retries submission without restarting t
   task.task=randomUUID();
   profile.test=[process.execPath,'-e','process.exit(1)'];
   configure();
-  await assert.rejects(processOne(),/inactive/);
+  await assert.rejects(processOne(),/build-blocked/);
   assert.deepEqual([blocked,submitted,marked],[1,2,1]);
 });
 
@@ -89,4 +89,37 @@ test('client binds the right proof to each request and never forwards the Worker
   });
   await api('pair',code);
   await api('start',{signal:1});
+});
+
+test('client passes through stable Broker refusal codes and hides everything else',async()=>{
+  const {client}=await import('../agent/hgc.mjs');
+  const id={origin:'https://broker.example.org',wss:'wss://example.org/v1/ws/workers/dev',
+    receiver:'a'.repeat(64),token:'b'.repeat(64)};
+  const reply=response=>client(id,async()=>response)('start',{signal:1});
+  for(const code of ['wrong-base','nonlinear','pr-mismatch','forbidden-path','unavailable'])
+    await assert.rejects(reply(Response.json({error:code},{status:403})),new RegExp('^Error: '+code+'$'));
+  await assert.rejects(reply(Response.json({error:'token=secret'},{status:403})),/^Error: broker-unavailable$/);
+  await assert.rejects(reply(new Response('<html>Bad gateway</html>',{status:502})),/^Error: broker-unavailable$/);
+});
+
+test('failure codes are whitelisted and refused events back off',async()=>{
+  const {failureCode,retryDelay}=await import('../agent/hgc.mjs');
+  assert.equal(failureCode(Error('not-ready')),'not-ready');
+  assert.equal(failureCode(Error('build-blocked')),'build-blocked');
+  assert.equal(failureCode(Error('ENOENT: /home/user/.hookhub-device/identity')),'check-task');
+  assert.equal(failureCode(undefined),'check-task');
+  assert.deepEqual([1,2,3,5].map(n=>retryDelay('no-confirmed-delivery',n)),[5000,10000,20000,60000]);
+  assert.deepEqual([1,2,3,7,40].map(n=>retryDelay('not-ready',n)),[60000,120000,240000,3600000,3600000]);
+});
+
+test('terminal task states are reported as themselves without new work',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'hgc-terminal-'));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  for(const state of ['blocked','stale','cancelled']){
+    const calls=[];
+    const task={task:randomUUID(),state,expires:Date.now()+60000};
+    await assert.rejects(processEvent({root,event:{id:1},inbox:{mark(){throw Error('must not mark');}},
+      api:async method=>{calls.push(method);return {task};}}),new RegExp('^Error: '+state+'$'));
+    assert.deepEqual(calls,['start']);
+  }
 });

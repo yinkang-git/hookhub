@@ -18,4 +18,5 @@
 
 Windows 可配置系统 OpenSSH 的绝对路径。launcher 是管理员受信任的隔离边界，禁止指向仓库脚本或直接在控制账户下运行构建程序。先验证隔离后运行 `node agent/hgc.mjs serve /absolute/path/client.json`。保持前台或由用户级服务管理，等待 ready。仅在 WSS 发出 ready 后开始扫描。首次运行会处理该 WSS 地址下仍待处理的历史消息，启用前用 inbox 复核清单并标记过期项。不要并发运行同一身份的多个实例。
 4. 无人值守路径在回执后取信号，复核当前授权，以任务 ID 保存本地阶段。构建失败或阶段不明时阻塞，不自动重复付费调用。提交包保存在控制端私有目录，提交成功删除。若 Broker 已进入 publishing 但提交包丢失，请人工核实任务分支与 PR，客户端不会重启模型。遇 blocked / stale 保留现场，维护者核查后移除并重新添加就绪标签产生新授权。Review 要求维护者在 hh 单独批准对应信号。服务端撤销能阻止后续 API，已开始的本机进程须单独停止。
+   日志每条失败输出 `{"id","code","failures","retryInSeconds"}`。`code` 是 Broker 的固定拒绝码（如 `not-ready`、`wrong-base`、`forbidden-path`、`pr-mismatch`）或本机码：`build-blocked` 表示构建或测试失败已阻塞，`blocked` / `stale` / `cancelled` 表示任务已终止，`broker-unavailable` 表示 Broker 或入口异常，`check-task` 表示其他本机错误。拒绝码不含凭据。等待签收确认（`no-confirmed-delivery`）从 5 秒起翻倍，最长 1 分钟；其他失败从 1 分钟起翻倍，最长 1 小时，重启客户端后重置。客户端不会自动 mark 已终止的事件；维护者按上面核查后在收件箱 mark，之后不再轮询。Broker 端非预期失败写入 journal，只记录操作名与 `GitHub HTTP 状态码`、`Git 子命令 failed/timed out` 这类固定信息。
 5. 手工路径仅供可信操作员在隔离设备使用：停止常驻客户端，用 `node agent/hgc.mjs task checkout SIGNAL` 获取工作区，完成本地提交和测试后用 `task submit SIGNAL`，或 `task block SIGNAL`。不要在有凭据的控制账户上运行不可信代码。提交完成后在原收件箱 mark。此路径不代替 CI 或人工审核。
