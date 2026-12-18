@@ -74,7 +74,7 @@ export function github(app,fetcher=fetch){
         check(write&&sha(head));
         const owner=slug.split('/')[0];
         const found=await get('/pulls?state=all&head='+encodeURIComponent(owner+':'+task.branch));
-        check(found.length<=1,'ambiguous-pr');
+        check(found.length<=1&&(!task.pr||found.length===1),'ambiguous-pr');
         const p=found[0]??await get('/pulls',{head:task.branch,base:target,
           title:'Resolve issue #'+task.issue,body:'Closes #'+task.issue+'\n\nHookHub task '+task.task});
         check(p.state==='open'&&p.head.repo?.id===repo&&p.head.ref===task.branch&&p.head.sha===head&&
