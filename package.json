@@ -1,1 +1,1 @@
-{"name":"agent-workflow-hub","version":"0.2.0","private":true,"type":"module","engines":{"node":">=24"},"scripts":{"test":"node --test","start":"node src/main.js","demo-worker":"node src/worker.js","ctl":"node src/ctl.js"},"bin":{"hookhubctl":"src/ctl.js"}}
+{"name":"agent-workflow-hub","version":"0.2.0","private":true,"type":"module","engines":{"node":">=24"},"scripts":{"test":"node --test","start":"node src/main.js","demo-worker":"node src/worker.js","ctl":"node src/ctl.js"},"bin":{"hookhubctl":"src/ctl.js","hh":"src/ui.js"}}

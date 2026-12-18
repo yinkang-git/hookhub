@@ -1,0 +1,58 @@
+#!/bin/sh
+set -eu
+umask 022
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+[ "$(id -u)" = 0 ] || { echo '请由管理员运行 install-hh。' >&2; exit 1; }
+[ "$#" -le 1 ] || { echo '用法：install-hh [Node 24 的绝对路径]' >&2; exit 1; }
+app=/opt/hookhub/current/src/ui.js
+[ -r "$app" ] || { echo '请先部署带 hh 的 HookHub 版本。' >&2; exit 1; }
+node=${1:-}
+if [ -z "$node" ]; then
+  pid=$(systemctl show hookhub.service --property=MainPID --value)
+  case "$pid" in ''|0|*[!0-9]*) echo 'HookHub 未运行。请在 install-hh 后提供 Node 24 的绝对路径。' >&2; exit 1;; esac
+  node=$(readlink -e "/proc/$pid/exe")
+fi
+case "$node" in /*) ;; *) echo '需要 Node 的绝对路径。' >&2; exit 1;; esac
+node=$(realpath -e -- "$node")
+case "$node" in *[!a-zA-Z0-9_./+\-]*) echo 'Node 路径包含不支持的字符。' >&2; exit 1;; esac
+trust_path() {
+  p=$1
+  while :; do
+    owner=$(stat -c %u -- "$p"); mode=$(stat -c %a -- "$p")
+    if [ "$owner" != 0 ] || [ "$((0$mode & 022))" != 0 ]; then
+      echo 'Node、界面和安装目录必须由 root 持有，且其他账号不可写。' >&2; exit 1
+    fi
+    [ "$p" != / ] || break
+    p=$(dirname -- "$p")
+  done
+}
+trust_path "$node"
+trust_path "$(realpath -e -- "$app")"
+trust_path "$(realpath -e -- /usr/local/bin)"
+[ "$(/usr/bin/env -i PATH="$PATH" "$node" -p 'process.versions.node.split(".")[0]')" -ge 24 ]
+target=/usr/local/bin/hh
+if [ -e "$target" ] || [ -L "$target" ]; then
+  if [ -L "$target" ] || [ ! -f "$target" ] || ! grep -Fxq '# HookHub managed launcher' "$target"; then
+    echo '已有其他程序使用 /usr/local/bin/hh；未覆盖。' >&2
+    exit 1
+  fi
+  trust_path "$target"
+fi
+tmp=$(mktemp /usr/local/bin/.hookhub-hh.XXXXXXXX)
+trap 'rm -f -- "$tmp"' EXIT
+cat > "$tmp" <<EOF_LAUNCHER
+#!/bin/sh
+# HookHub managed launcher
+set -eu
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+[ "\$#" -eq 0 ] || { echo '管理员菜单：直接输入 hh。' >&2; exit 1; }
+if [ "\$(id -u)" != 0 ]; then
+  exec /usr/bin/sudo -- /usr/local/bin/hh
+fi
+exec /usr/bin/env -i PATH="\$PATH" TERM="\${TERM:-dumb}" SUDO_UID="\${SUDO_UID:-0}" LANG=C.UTF-8 "$node" "$app"
+EOF_LAUNCHER
+chmod 0755 "$tmp"
+mv -fT -- "$tmp" "$target"
+echo '已安装。现在直接输入 hh。'

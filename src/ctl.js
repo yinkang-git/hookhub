@@ -10,6 +10,7 @@ import { takeIssue } from './take-task.js';
 import { githubWebhookAdmin } from './github-webhook.js';
 import { installationToken, loadAppCredential, saveAppCredential, verifyAppIdentity } from './github-app.js';
 import { rotateWebhook } from './rotate-webhook.js';
+import { resolveGithubIdentity } from './github-discovery.js';
 
 const usage = `hookhubctl repo add <key> <github-repo-id> <maintainer-id> <https-origin> [ready-label] [--github <owner/repo>]
 hookhubctl repo hook <key> <owner/repo> <https-origin>
@@ -19,6 +20,7 @@ hookhubctl worker add <id> <repo-key>
 hookhubctl worker rotate|revoke <id>
 hookhubctl auth app-set <numeric-app-id>
 hookhubctl auth status
+hookhubctl resolve <owner/repo> <maintainer-login>
 hookhubctl queue <repo-key> [issue:<number>|pr:<number>|delivery:<id>]
 hookhubctl task take <owner/repo> <absolute-task-dir> [ready-label]
 hookhubctl reload`;
@@ -242,7 +244,7 @@ async function run(args) {
     result={githubAppId:appId,encrypted:true};
   } else if (command==='auth' && action==='status' && !values.length) {
     checkConfigPath();
-    const config=readConfig(false);
+    const config=readConfig(true);
     const app=uid===0 ? loadAppCredential(appPath) : null;
     result={githubAppId:app?.appId??null,
       repositories:config.repositories.map(r=>({key:r.key,id:r.id,paused:Boolean(r.paused),rotationPending:Boolean(r.rotation)})),
@@ -272,6 +274,9 @@ async function run(args) {
       config.workers.push({id,repo,tokenHash});
       return {worker:id,repository:repo,token};
     });
+  } else if (command==='resolve' && action && values.length===1) {
+    checkConfigPath();
+    result=await resolveGithubIdentity(action,values[0],uid===0?loadAppCredential(appPath):null);
   } else if (command==='queue' && action && values.length<=1) {
     result=listQueue(action,values[0]);
   } else if (command==='task' && action==='take' && values.length>=2 && values.length<=3) {

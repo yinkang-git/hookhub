@@ -127,7 +127,7 @@ async function waitHealthy(sha,port) {
 
 try {
   if (process.getuid?.()!==0) throw new Error('Run the deployment manager as root from the trusted wrapper.');
-  const {action,sha,expectedPort,source}=releaseArgs(process.argv.slice(2));
+  const {action,sha,expectedPort,expectedCurrent,source}=releaseArgs(process.argv.slice(2));
   trusted('/opt',true);
   trusted(ROOT,true);
   mkdirSync(RELEASES,{recursive:true,mode:0o755});
@@ -142,6 +142,8 @@ try {
     if (run('/usr/bin/systemctl',['show','--property=WorkingDirectory','--value',SERVICE]).trim()!==join(ROOT,'current'))
       throw new Error('Install and daemon-reload the versioned HookHub unit first; no activation attempted.');
     const previous=currentRevision(ROOT);
+    if (expectedCurrent!==undefined && previous!==expectedCurrent)
+      throw new Error('The current revision changed after review. No activation attempted.');
     if (previous) ensureInstalled(previous);
     if (action==='rollback' && !previous) throw new Error('No versioned current; use the documented one-time migration recovery.');
     if (action==='deploy') stage(sha,source);
