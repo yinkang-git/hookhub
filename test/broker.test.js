@@ -74,3 +74,38 @@ test('cross-device assignment race, rolling repository budget and expiry',async 
   time+=86400000;
   assert.equal((await jobs.start(b,3)).task.cost,50);
 });
+
+test('withdrawn scope during checkout prevents the pack leaving the broker',async t=>{
+  const db=openBroker(':memory:');
+  t.after(()=>db.close());
+  const token=db.pair('dev',db.invite('dev'));
+  let paused=false;
+  const jobs=coordinator(db,{
+    policies:[{repo:42,key:'demo',workers:['dev'],level:'start',parallel:1,daily:2,minutes:1}],
+    proof:async()=>{
+      if(paused)throw Error('paused');
+      return {repo:'demo',signal:{repositoryId:42,kind:'issue-ready-signal',issue:7}};
+    },
+    session:async()=>({base:async()=>'a'.repeat(40),target:'main',issue:async()=>({epoch:'1'})}),
+    git:{read:async()=>{paused=true;return {pack:'private'};}},
+  });
+  const {task}=await jobs.start(token,1);
+  await assert.rejects(jobs.checkout(token,task.task),/paused/);
+});
+
+test('deleted policies cannot starve newer PRs; one read token per repository per sweep',async t=>{
+  const db=openBroker(':memory:');
+  t.after(()=>db.close());
+  for(let i=1;i<=12;i++)
+    db.stmt(`INSERT INTO tasks(task,repo,issue,epoch,worker,signal,kind,branch,base,target,state,expires,created,updated,pr)
+      VALUES(?,?,?,'epoch','worker',?,'issue','feature','base','main','submitted',1,1,?,?)`)
+      .run('t'+i,i<=10?10:42,i,i,i,i);
+  let mints=0;
+  const jobs=coordinator(db,{policies:[{repo:42}],session:async()=>{
+    mints++;
+    return {pull:async()=>({merged:true})};
+  }});
+  await jobs.reconcile();
+  assert.equal(mints,1);
+  assert.equal(db.board().tasks.filter(x=>x.state==='merged').length,2);
+});

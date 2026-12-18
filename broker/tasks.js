@@ -22,7 +22,10 @@ export function coordinator(db,{proof,session,policies,git}){
       log(t.worker,t.task,'stale');
     }
   }
-  async function inspect(token,signal,write=false){
+  function approved(worker,signal){
+    return stmt('SELECT 1 FROM approvals WHERE worker=? AND signal=? AND expires>?').get(worker,signal,now());
+  }
+  async function inspect(token,signal,write=false,reuse){
     const worker=db.authenticate(token);
     check(id(signal));
     const row=await proof(worker,signal);
@@ -32,11 +35,13 @@ export function coordinator(db,{proof,session,policies,git}){
     const review=s.kind==='review-signal';
     let previous;
     if(review){
-      check(p.level==='revise'&&(prior||stmt('SELECT 1 FROM approvals WHERE worker=? AND signal=? AND expires>?').get(worker,signal,now())),'review-unconfirmed');
+      check(p.level==='revise'&&(prior||approved(worker,signal)),'review-unconfirmed');
       previous=stmt("SELECT * FROM tasks WHERE repo=? AND pr=? AND worker=? AND head=? AND state='submitted'").get(p.repo,s.pull,worker,s.commit);
       check(previous,'unknown-pr');
     }else check(s.kind==='issue-ready-signal');
-    const api=await session(p,write);
+    if(reuse)check(p===reuse.p,'policy-changed');
+    const api=reuse?.api??await session(p,write);
+    if(reuse)await api.verifyTarget();
     const issue=previous?.issue??s.issue;
     const data=await api.issue(issue);
     const feedback=review?await api.review(previous,s,prior?.head):null;
@@ -51,6 +56,9 @@ export function coordinator(db,{proof,session,policies,git}){
     const {p,worker,api,issue,epoch,data,previous,feedback}=await inspect(token,signal);
     const base=previous?.head??await api.base();
     check(!previous||previous.target===api.target);
+    // Recheck the grant after potentially slow GitHub calls.
+    const confirmed=await proof(worker,signal);
+    check(policy(worker,confirmed)===p);
     const task=atomic(()=>{
       db.authenticate(token);
       expire();
@@ -59,6 +67,7 @@ export function coordinator(db,{proof,session,policies,git}){
         check(old.worker===worker&&old.signal===signal&&old.epoch===epoch,'already-assigned');
         return old;
       }
+      if(previous)check(approved(worker,signal),'review-unconfirmed');
       check(!stmt("SELECT 1 FROM tasks WHERE repo=? AND issue=? AND state IN ('working','publishing')").get(p.repo,issue),'busy');
       const usage=stmt(`SELECT sum(state IN ('working','publishing')) AS running,
         sum(created>=?) AS recent FROM tasks WHERE worker=?`).get(now()-86400000,worker);
@@ -75,10 +84,11 @@ export function coordinator(db,{proof,session,policies,git}){
     });
     return {task,issue:data,feedback,slug:p.slug};
   }
-  async function context(token,t,write){
+  async function context(token,t,write,reuse){
     const task=active(token,t);
-    const ctx=await inspect(token,task.signal,write);
+    const ctx=await inspect(token,task.signal,write,reuse);
     check(ctx.p.repo===task.repo&&ctx.issue===task.issue&&ctx.epoch===task.epoch&&ctx.api.target===task.target);
+    check(policy(task.worker,await proof(task.worker,task.signal))===ctx.p);
     active(token,t);
     return {...ctx,task};
   }
@@ -90,7 +100,7 @@ export function coordinator(db,{proof,session,policies,git}){
       if(old?.worker===db.authenticate(token)&&old.state==='submitted')return old;
       const {task,p,api}=await context(token,t,true);
       const guard=async head=>{
-        await context(token,t,false);
+        await context(token,t,false,{p,api});
         const current=active(token,t);
         check(!current.head||current.head===head,'different-retry');
         if(!current.head){
@@ -132,6 +142,7 @@ export function coordinator(db,{proof,session,policies,git}){
     async checkout(token,t){
       const {p,api,task}=await context(token,t,false);
       const bundle=await git.read(p,task,api.token);
+      check(policy(task.worker,await proof(task.worker,task.signal))===p);
       active(token,t);
       return bundle;
     },
@@ -147,11 +158,19 @@ export function coordinator(db,{proof,session,policies,git}){
     },
     async reconcile(){
       expire();
-      for(const t of stmt("SELECT * FROM tasks WHERE state='submitted' ORDER BY updated LIMIT 10").all()){
+      const sessions=new Map();
+      const repos=policies.map(p=>p.repo);
+      if(!repos.length)return;
+      const slots=repos.map(()=>'?').join(',');
+      const pending=stmt(`SELECT * FROM tasks WHERE state='submitted' AND repo IN (${slots})
+        ORDER BY updated,task LIMIT 10`).all(...repos);
+      for(const t of pending){
         const p=policies.find(x=>x.repo===t.repo);
         if(!p)continue;
         try{
-          const pr=await (await session(p)).pull(t);
+          // Reuse a read grant for this sweep only. No cross-request token cache.
+          if(!sessions.has(p.repo))sessions.set(p.repo,session(p));
+          const pr=await (await sessions.get(p.repo)).pull(t);
           const state=pr.merged?'merged':pr.state==='closed'?'closed':'submitted';
           atomic(()=>{
             stmt('UPDATE tasks SET state=?,updated=? WHERE task=?').run(state,now(),t.task);

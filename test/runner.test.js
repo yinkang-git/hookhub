@@ -52,3 +52,23 @@ test('runner transfers Git objects only; retries submission without restarting t
   await assert.rejects(processOne(),/inactive/);
   assert.deepEqual([blocked,submitted,marked],[1,2,1]);
 });
+
+test('publishing without a saved pack cannot restart paid work; lost final receipt removes artifacts',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'hgc-retry-'));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const task={task:randomUUID(),state:'publishing',expires:Date.now()+60000};
+  const calls=[];
+  let marked=false;
+  const attempt=()=>processEvent({root,event:{id:1},inbox:{mark(){marked=true;}},
+    api:async method=>{calls.push(method);return {task};}});
+  await assert.rejects(attempt(),/missing-tested-pack/);
+  assert.deepEqual(calls,['start']);
+  assert.equal(marked,false);
+  task.state='submitted';
+  writeFileSync(join(root,task.task+'.json'),'private-pack');
+  writeFileSync(join(root,task.task+'.phase'),'tested');
+  await attempt();
+  assert.equal(marked,true);
+  const {readdirSync}=await import('node:fs');
+  assert.deepEqual(readdirSync(root),[]);
+});

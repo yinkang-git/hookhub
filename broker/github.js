@@ -36,6 +36,11 @@ export function github(app,fetcher=fetch){
     check(typeof target==='string'&&/^[a-zA-Z0-9][\w./-]*$/.test(target)&&!target.includes('..')&&!target.startsWith('agent/'));
     return {
       token:access.token,target,
+      async verifyTarget(){
+        const current=await get('');
+        check(current.id===repo&&!current.archived&&current.default_branch===target&&
+          current.full_name.toLowerCase()===slug.toLowerCase(),'target-changed');
+      },
       async base(){
         const head=(await get('/commits/'+encodeURIComponent(target))).sha;
         check(sha(head));return head;

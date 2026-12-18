@@ -26,10 +26,10 @@ test('real socket proof and broker HTTP: ownership, budgets, revocation, retries
   }
   const policy={repo:42,key:'demo',slug:'example/demo',workers:['dev','other'],label:'ready',
     maintainers:[7],level:'start',minutes:10,daily:4,parallel:1};
-  let pushes=0,merged=false;
+  let pushes=0,merged=false,mints=0;
   const head='a'.repeat(40);
   const {server,jobs}=createBroker(db,{policies:[policy],proof:proofClient(socket),
-    session:async()=>({target:'main',issue:async n=>({epoch:String(n)}),base:async()=>'b'.repeat(40),
+    session:async()=>({count:++mints,verifyTarget:async()=>{},target:'main',issue:async n=>({epoch:String(n)}),base:async()=>'b'.repeat(40),
       publish:async()=>12,review:async()=>'revise',pull:async()=>({merged})}),
     git:{read:async()=>({head}),push:async(p,task,token,bundle,guard)=>{await guard(head);pushes++;return head;}}});
   server.listen(0,'127.0.0.1');await once(server,'listening');
@@ -68,9 +68,11 @@ test('real socket proof and broker HTTP: ownership, budgets, revocation, retries
   r.paused=true;
   assert.equal((await call('submit',data)).error,'no-confirmed-delivery');
   r.paused=false;
+  const before=mints;
   assert.equal((await call('submit',data)).pr,12);
   assert.equal((await call('submit',data)).pr,12);
   assert.equal(pushes,1);
+  assert.equal(mints-before,1);
   ack(claim(3,{kind:'review-signal',repositoryId:42,pull:12,review:11,commit:head}));
   policy.level='revise';
   assert.equal((await call('start',{signal:3})).error,'review-unconfirmed');
