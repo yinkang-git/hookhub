@@ -86,3 +86,13 @@ test('real socket proof and broker HTTP: ownership, budgets, revocation, retries
   await jobs.reconcile();
   assert.equal(db.board().tasks.find(x=>x.task===task.task).state,'merged');
 });
+
+test('manual task command accepts exactly the documented arguments',async()=>{
+  const {taskCommand}=await import('../agent/hgc.mjs');
+  for(const action of ['checkout','submit','block'])
+    assert.deepEqual(taskCommand(['task',action,'123']),{action,signal:123});
+  for(const args of [
+    ['task','checkout','123','extra'],['task','checkout'],['task','checkout','0'],['task','checkout','-1'],
+    ['task','checkout','1.5'],['task','checkout','99999999999999999'],['task','merge','123'],['serve','checkout','123'],
+  ])assert.equal(taskCommand(args),null);
+});

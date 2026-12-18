@@ -158,6 +158,13 @@ async function daemon(identity,storage,config){
   }finally{stopping=true;await draining;}
 }
 
+// Manual path: `task checkout|submit|block SIGNAL`, with no extra arguments.
+export function taskCommand([cmd,action,signal,...extra]){
+  if(cmd!=='task'||!['checkout','submit','block'].includes(action)||extra.length!==0||
+    !/^[1-9][0-9]{0,15}$/.test(signal??'')||!Number.isSafeInteger(Number(signal)))return null;
+  return {action,signal:Number(signal)};
+}
+
 async function main([cmd,a,b,...extra]){
   process.umask(0o077);
   if(Number(process.versions.node.split('.')[0])<24)throw Error('Node 24 required');
@@ -178,9 +185,10 @@ async function main([cmd,a,b,...extra]){
     const config=JSON.parse(readFileSync(a,'utf8'));
     return daemon(identity,storage,config);
   }
-  if(cmd==='task'&&['checkout','submit','block'].includes(a)&&extra.length===1&&/^\d+$/.test(b)){
+  const manual=taskCommand([cmd,a,b,...extra]);
+  if(manual){
     const api=client(identity);
-    const {task}=await api('start',{signal:Number(b)});
+    const {task}=await api('start',{signal:manual.signal});
     if(!/^[a-f0-9-]{36}$/.test(task.task))throw Error('Invalid task');
     const dir=join(storage.dir,task.task);
     if(a==='checkout'){await checkout(api,task,dir);console.log(dir);}
