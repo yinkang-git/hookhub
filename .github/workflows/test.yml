@@ -1,0 +1,29 @@
+name: HookHub tests
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: node --version
+      - name: Linux full suite
+        if: runner.os == 'Linux'
+        run: npm test
+      - name: Windows receiver and WebSocket
+        if: runner.os == 'Windows'
+        run: node --test test/agent-receiver.test.js test/worker-socket.test.js
