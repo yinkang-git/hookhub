@@ -15,7 +15,8 @@ hh
 
 1. **进菜单 1「添加仓库」**。填 `owner/repo`、维护者 GitHub 用户名和公网 HTTPS 入口，按回车可接受仓库简称和执行器名称。菜单自己查数字 ID，展示要登记的仓库后才请求确认，确认后热生效。用户名和 HTTPS 入口会作为下一次的默认值。私有仓库需要先在菜单 5 登记有权限的 GitHub App 并完成 GitHub 的仓库安装授权。
 2. **接上 GitHub**。已有 App 时，菜单为选定仓库建 Hook，不改已有不同设置的 Hook。没有 App 时，菜单显示要填的 Payload URL、一次性 Secret 和事件；到该仓库的 **Settings → Webhooks** 复制进去。先让已有 HTTPS 网关放行回调路径，再在 GitHub 的 Recent Deliveries 确认 ping，并用测试 Issue 确认签名投递。要补建遗漏的 Hook，从菜单 5 进入。
-3. **让执行器领第一单**。把界面一次性显示的 Worker Token 只交给这台执行器；给测试仓库一个开放 Issue 加「可开发」。在开发机上用[执行器步骤](OPERATIONS.md#2-远程领取公开仓库-issue)领取；同机用回环，另一台机器走已授权的 SSH 转发。回到 `hh → 查队列` 选仓库编号就能看见状态。 `done` 表示消息已签收，不表示代码已经写好；本版不会自动启动 Pi、推送或开 PR。
+3. **选择接收方式**。远程推荐先由部署方[启用独立 WSS 路由](PRODUCTION.md#可选远程执行器-websocket)。用菜单 2 创建执行器或菜单 7 重打提示词，菜单 5 → 8 替换订阅。把无令牌提示词交给有 shell 的 Agent，只在本机终端隐藏输入令牌。按[接入说明](WORKER-WEBSOCKET.md)等待 ready。若未启用 WSS，可用[回环 HTTP 或授权的 SSH 转发](OPERATIONS.md#2-远程领取公开仓库-issue)复核公开 Issue。
+4. **验证第一条消息**。让登记的维护者为测试仓库开放 Issue 添加就绪标签。查 GitHub 投递响应和菜单 3 队列，再核对开发机 inbox。多端共享竞领，不要用两个接收器期待同一条消息。done 表示收件，处理或确认过期后再 mark。接收器不自动启动模型，Review 须人工确认。
 
 ## 日常升级
 
