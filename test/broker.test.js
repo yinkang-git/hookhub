@@ -53,6 +53,33 @@ test('single repository App permissions and latest label actor are verified',asy
   await assert.rejects(session(policy));
 });
 
+test('B2: revision accepts only a maintainer CHANGES_REQUESTED review on the published head',async()=>{
+  const {privateKey:key}=generateKeyPairSync('rsa',{modulusLength:2048});
+  const policy={repo:42,slug:'sample/demo',maintainers:[8],label:'ready'};
+  const head='c'.repeat(40);
+  const task={pr:12,branch:'agent/issue-7-x',target:'main',head};
+  const signal={kind:'review-signal',pull:12,review:11,commit:head};
+  let review={id:11,commit_id:head,state:'CHANGES_REQUESTED',user:{id:8},body:'fix it'};
+  const session=github({appId:1,key},async(url,opts)=>{
+    let value;
+    if(url.endsWith('/installation'))value={id:2,app_id:1};
+    else if(url.endsWith('/access_tokens')){
+      const body=JSON.parse(opts.body);
+      value={permissions:body.permissions,repositories:[{id:42}],expires_at:new Date(Date.now()+600000),token:'a'.repeat(32)};
+    } else if(url.endsWith('/pulls/12'))value={number:12,state:'open',head:{repo:{id:42},ref:task.branch,sha:head},base:{ref:'main'}};
+    else if(url.endsWith('/pulls/12/reviews/11'))value=review;
+    else value={id:42,full_name:policy.slug,default_branch:'main'};
+    return Response.json(value);
+  });
+  const read=await session(policy);
+  assert.equal(await read.review(task,signal),'fix it');
+  // H2 still queues COMMENTED reviews as signals, but they never authorize a revision.
+  for(const changed of [{state:'COMMENTED'},{state:'APPROVED'},{user:{id:9}},{commit_id:'d'.repeat(40)}]){
+    review={id:11,commit_id:head,state:'CHANGES_REQUESTED',user:{id:8},...changed};
+    await assert.rejects(read.review(task,signal),/review-unconfirmed/);
+  }
+});
+
 import {coordinator} from '../broker/tasks.js';
 test('cross-device assignment race, rolling repository budget and expiry',async t=>{
   let time=0;
