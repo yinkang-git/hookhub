@@ -7,6 +7,11 @@ const identifier = x => typeof x === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,6
 export const rotationId = /^[a-f0-9]{32}$/;
 const tokenFormat = x => typeof x === 'string' && /^[0-9a-f]{64}$/.test(x);
 const equalHex = (a, b) => tokenFormat(a) && tokenFormat(b) && timingSafeEqual(Buffer.from(a, 'hex'), Buffer.from(b, 'hex'));
+export const wsRepositories = w => w.wsRepos ?? [w.repo];
+export function tokenMatches(header, hash) {
+  const bearer = /^Bearer ([a-f0-9]{64})$/.exec(header ?? '')?.[1];
+  return Boolean(bearer && equalHex(digest(bearer), hash));
+}
 const fail = status => Object.assign(new Error('request rejected'), { status });
 
 export function loadRegistry(config) {
@@ -29,7 +34,9 @@ export function loadRegistry(config) {
   const workers = new Map(), hashes = new Set();
   for (const w of config.workers) {
     if (!identifier(w.id) || workers.has(w.id) || !repos.has(w.repo) || !tokenFormat(w.tokenHash) || hashes.has(w.tokenHash) ||
-        (w.revoked!==undefined && typeof w.revoked!=='boolean')) throw new Error('Invalid worker registration');
+        (w.revoked!==undefined && typeof w.revoked!=='boolean') ||
+        (w.wsRepos!==undefined && (!Array.isArray(w.wsRepos) || w.wsRepos.length>32 ||
+          new Set(w.wsRepos).size!==w.wsRepos.length || !w.wsRepos.every(key=>repos.has(key))))) throw new Error('Invalid worker registration');
     workers.set(w.id, w); hashes.add(w.tokenHash);
   }
   return { repos, workers };
@@ -64,7 +71,7 @@ function normalize(event, p, r) {
   return null;
 }
 
-export function createHub({ config, registry, store, webhookOnly = false, revision = null, onRotationPing }) {
+export function createHub({ config, registry, store, webhookOnly = false, revision = null, onRotationPing, onQueued }) {
   const initial = registry ? null : loadRegistry(config);
   const errorBody = { error: 'request rejected' };
   const server = http.createServer({ requestTimeout: 10_000, headersTimeout: 8_000, maxHeaderSize: 8192 }, async (req, res) => {
@@ -92,12 +99,13 @@ export function createHub({ config, registry, store, webhookOnly = false, revisi
           onRotationPing?.(r.rotation.id);
         const signal = normalize(req.headers['x-github-event'], p, r);
         if (!signal) return send(res, 202, { status: 'ignored' });
-        return send(res, 202, { status: store.enqueue(r.key, delivery, digest(raw), signal) ? 'queued' : 'duplicate' });
+        const inserted=store.enqueue(r.key, delivery, digest(raw), signal);
+        if (inserted) onQueued?.();
+        return send(res, 202, { status: inserted ? 'queued' : 'duplicate' });
       }
       if (work && !webhookOnly) {
         const w = workers.get(work[1]);
-        const bearer = /^Bearer ([a-f0-9]{64})$/.exec(req.headers.authorization ?? '')?.[1];
-        if (!w || w.revoked || !bearer || !equalHex(digest(bearer), w.tokenHash)) throw fail(401);
+        if (!w || w.revoked || !tokenMatches(req.headers.authorization,w.tokenHash)) throw fail(401);
         const raw = await readBody(req);
         if (work[2] === 'claim') {
           const filter = raw.length ? decode(raw) : null;

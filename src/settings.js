@@ -24,3 +24,15 @@ export function webhookBind(value) {
 export function listenerSettings(env) {
   return {port:listenerPort(env.HOOKHUB_PORT || undefined), webhookAddress:webhookBind(env.HOOKHUB_WEBHOOK_BIND)};
 }
+
+// Separate, disabled by default. Do not bind the internal HTTP API to this
+// socket or expose it directly to the internet.
+export function workerSocketSettings(env, internalPort) {
+  const {HOOKHUB_WS_PORT:value,HOOKHUB_WS_BIND:bind}=env;
+  if (!value && !bind) return null;
+  if (!value) throw new Error('HOOKHUB_WS_BIND requires HOOKHUB_WS_PORT.');
+  const port=listenerPort(value);
+  if (port===internalPort) throw new Error('HOOKHUB_WS_PORT must differ from HOOKHUB_PORT.');
+  const address=(!bind || bind===LOOPBACK) ? LOOPBACK : webhookBind(bind);
+  return {port,address};
+}

@@ -150,7 +150,7 @@ export async function runMenu({ask,write=console.log,ctl:run=runCtl,upgrade=stag
         for (const w of s.workers) write(w.id+' → '+w.repository+'：'+(w.revoked?'已注销':'已登记'));
         if (await confirm('要重新加载已保存的配置吗')) changed(await run(['reload']));
       } else if (choice==='5') {
-        write(credentialMenu+' · 7 补建 Webhook');
+        write(credentialMenu+' · 7 补建 Webhook · 8 执行器订阅');
         const action=await askValue('选择');
         if (['1','2','3','7'].includes(action)) {
           const key=await chooseRepo();
@@ -171,6 +171,15 @@ export async function runMenu({ask,write=console.log,ctl:run=runCtl,upgrade=stag
             const result=await run(['worker',action==='4'?'rotate':'revoke',id]);
             if (action==='4') token(result); else changed(result);
           }
+        } else if (action==='8') {
+          const status=await run(['auth','status']);
+          for (const r of status.repositories) write('仓库：'+r.key);
+          for (const w of status.workers.filter(w=>!w.revoked))
+            write(w.id+' → '+(w.wsRepositories?.join('、')||'无'));
+          const id=requireValue(await askValue('执行器名称'));
+          const keys=requireValue(await askValue('完整订阅列表（仓库简称，用空格分开；输入 - 关闭 WebSocket 订阅）')).split(/\s+/);
+          if (await confirm('确认替换 '+id+' 的订阅：'+keys.join('、')))
+            changed(await run(['worker','subscriptions',id,...keys]));
         } else if (action==='6') {
           write('先在 GitHub 安装只允许管理 Webhooks 的 App。这里只读取其私有 PEM 文件，不把密钥粘进界面。');
           const id=requireValue(await askValue('GitHub App ID（只在首次配置时填写）'));

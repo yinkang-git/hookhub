@@ -35,6 +35,8 @@ unset WEBHOOK_ADMIN_TOKEN
 
 ## 2. 远程领取公开仓库 Issue
 
+下文是保留的 HTTP + SSH 方式。支持直接 HTTPS 出站连接的客户端也可用独立的 [WebSocket 通道](WORKER-WEBSOCKET.md)，无需 SSH 或安装 HookHub。
+
 执行器不需要管理员 PAT。它需要 Node 24+、包含本 CLI 的 HookHub 源码、Worker Token，以及通往服务器回环接口的授权连接。同机用回环；不同机器可以由管理员授权 SSH 本地转发（保持 Worker HTTP 在回环，**不把它挂到公网入口**）：
 
 ```sh

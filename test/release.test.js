@@ -62,7 +62,10 @@ test('wrong startup SHA fails activation and verifies the restored SHA, not mere
 
 test('real processes upgrade, recover from a bad start, and roll back without losing a queued Issue', {timeout:15000}, async t=>{
   const root=fixture(t);
-  for (const sha of [A,B,C]) cpSync(new URL('../src',import.meta.url),join(install(root,sha),'src'),{recursive:true});
+  for (const sha of [A,B,C]) {
+    const target=install(root,sha);
+    for (const name of ['src','vendor']) cpSync(new URL('../'+name,import.meta.url),join(target,name),{recursive:true});
+  }
   writeFileSync(join(root,'package.json'),'{"type":"module"}');
   const lock = createServer().listen(0,'127.0.0.1'); await once(lock,'listening');
   const port=lock.address().port; await new Promise(resolve=>lock.close(resolve));
