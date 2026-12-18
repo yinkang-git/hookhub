@@ -9,6 +9,8 @@ export const home=[
   ['5','凭证与订阅','管理派工、密钥、GitHub App 和订阅'],
   ['6','升级部署','核对完整 SHA，预览后确认'],
   ['7','接入提示词','为已登记的执行器重新生成'],
+  ['8','任务看板','任务进度、关联 PR 和审计'],
+  ['9','GitBroker','设备配对、撤销、修订审批与审计'],
   ['0','退出','返回终端'],
 ];
 export const admin=[
@@ -57,13 +59,13 @@ export function frame({title,items,selected,info,columns,rows,checked}){
     '  '+fit(info,width-2),'',
   ];
   for(let i=first;i<first+limit;i++){
-    const [key,label,detail='']=items[i];
+    const [key,label,detail='',state]=items[i];
     const prefix=(selected===i?'  > ':'    ')+(checked?(checked.has(key)?'[x]':'[ ]'):key.padStart(2))+'   ';
     const wide=width>=64 && detail && label.length<=24;
     const name=fit(label,wide?24:width-prefix.length);
     const description=wide?fit(detail,width-prefix.length-24):'';
     lines.push(i===selected?paint('1;30;106',prefix+name+description):
-      muted(prefix)+name+muted(description));
+      muted(prefix)+(state?paint(({merged:92,blocked:91,stale:93,working:96})[state]||97,name):name)+muted(description));
   }
   lines.push('',mint('  '+fit(items[selected][1]+'  /  '+(items[selected][2]||''),width-2)),
     muted('─'.repeat(width)),
@@ -109,7 +111,7 @@ export function picker({input=process.stdin,output=process.stdout}={}){
       else if(k.name==='end')selected=items.length-1;
       else if(k.name==='pageup'||k.name==='pagedown')
         selected=Math.min(items.length-1,Math.max(0,selected+(k.name==='pageup'?-1:1)*Math.max(1,output.rows-9)));
-      else if(k.name==='return'||k.name==='enter'||(!checked && items.length<=9 && items.some(x=>x[0]===ch))){
+      else if(k.name==='return'||k.name==='enter'||(!checked && (fixed||items.length<=9) && items.some(x=>x[0]===ch))){
         if(ch>='1' && ch<='9')selected=items.findIndex(x=>x[0]===ch);
         if(fixed)positions.set(title,selected);
         return finish(items[selected][0]);

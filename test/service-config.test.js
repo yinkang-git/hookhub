@@ -19,3 +19,9 @@ test('deployment rejects ambiguous settings and invalid listener targets before 
     'HOOKHUB_WEBHOOK_BIND=0.0.0.0','HOOKHUB_WEBHOOK_BIND=8.8.8.8','NONSUPPORTED=1',
   ]) assert.throws(()=>parseServiceConfig(config));
 });
+
+test('misplaced WebSocket settings point to a drop-in without copying the value',()=>{
+  for(const key of ['HOOKHUB_WS_PORT','HOOKHUB_WS_BIND'])
+    assert.throws(()=>parseServiceConfig('# header\n'+key+'=private-value'),e=>
+      /line 2.*systemd drop-in/.test(e.message)&&!e.message.includes('private-value'));
+});

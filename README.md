@@ -60,3 +60,7 @@ HOOKHUB_CONFIG="$PWD/hub.json" HOOKHUB_STATE="$PWD/state/hub.sqlite" npm start
 按[版本部署手册](deploy/RELEASES.md)准备隔离用户、systemd 和本地监听配置。部署只切换 HookHub、重启并校验运行 SHA，不管理公网入口。
 
 若需要 GitHub 从公网投递，必须由服务器运维[独立配置 HTTPS 入口](deploy/PRODUCTION.md)，并单独测试真实投递。本机健康检查通过不代表已能从公网到达。
+
+## 可选自动开发
+
+默认仅通知。独立 [GitBroker](deploy/GITBROKER.md) 和 [常驻客户端](agent/AUTOMATION.md) 支持受控配对、任务授权、隔离构建与创建 PR。原接收服务无代码写权限。启用前请完成独立部署和试点验证。hh 菜单 8 查看任务，菜单 9 管理设备和审批。

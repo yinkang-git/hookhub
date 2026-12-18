@@ -1,0 +1,29 @@
+[Unit]
+Description=HookHub independent GitBroker
+After=hookhub.service network.target
+
+[Service]
+User=gitbroker
+Group=gitbroker
+SupplementaryGroups=hookhub-proof
+StateDirectory=gitbroker
+StateDirectoryMode=0700
+WorkingDirectory=/opt/hookhub/current
+ExecStart=/bin/sh /opt/hookhub/current/deploy/start-gitbroker.sh
+LoadCredentialEncrypted=broker.pem:/etc/gitbroker/broker.pem.cred
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectProc=invisible
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+TemporaryFileSystem=/tmp:rw,nosuid,nodev,noexec,size=512M
+MemoryMax=768M
+TasksMax=64
+Restart=on-failure
+RestartSec=5s
+[Install]
+WantedBy=multi-user.target

@@ -115,3 +115,14 @@ test('hh produces a token-free handoff for a new or existing device',async()=>{
   assert.ok(reopened.output.some(s=>s.includes('good gets')));
   assert.ok(!reopened.output.some(s=>s.includes('revoked')));
 });
+
+test('non-default worker port survives regenerating an onboarding prompt',async()=>{
+  const origins=[];
+  const menu=ui(['2','','','','y','7','','','0'],{
+    prefs:{origin:'https://example.org',wsOrigin:'https://example.org:8443'},
+    ctl:async args=>args[0]==='auth'?{repositories:[{key:'demo'}],workers:[{id:'dev'}]}:{worker:'dev'},
+    onboarding:({origin})=>{origins.push(origin);return 'ready';},
+  });
+  await menu.run();
+  assert.deepEqual(origins,['https://example.org:8443','https://example.org:8443']);
+});

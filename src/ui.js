@@ -6,12 +6,13 @@ import { createInterface } from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
 import { agentOnboarding } from './agent-prompt.js';
 import { home, admin, terminal, summary } from './terminal.js';
+import { board,manage,brokerCommand } from './broker-ui.js';
 import { stageUpgrade } from './upgrade-ui.js';
 
 const ctl=fileURLToPath(new URL('./ctl.js',import.meta.url));
 const menu=[
   '', 'HookHub 管理台', '1  添加仓库（可一起创建执行器）', '2  添加执行器',
-  '3  查队列', '4  看状态 / 重新加载配置', '5  凭证与暂停', '6  按 SHA 升级部署', '7  复制 Agent 接入提示词', '0  退出',
+  '3  查队列', '4  看状态 / 重新加载配置', '5  凭证与暂停', '6  按 SHA 升级部署', '7  复制 Agent 接入提示词','8  任务看板','9  GitBroker', '0  退出',
 ].join('\n');
 const credentialMenu='1 暂停仓库 · 2 恢复仓库 · 3 轮换 Webhook Secret · 4 轮换执行器 token · 5 注销执行器 · 6 设置 GitHub App · 0 返回';
 const setting=dirname(process.env.HOOKHUB_CONFIG||'/etc/hookhub/hub.json');
@@ -45,20 +46,20 @@ function readPrefs() {
     const info=lstatSync(preferences);
     if (info.isFile() && info.uid===process.getuid?.() && !(info.mode&0o077) && info.size<4096) {
       const value=JSON.parse(readFileSync(preferences,'utf8'));
-      return {login:typeof value.login==='string'?value.login:'',origin:typeof value.origin==='string'?value.origin:''};
+      return {wsOrigin:typeof value.wsOrigin==='string'?value.wsOrigin:'',login:typeof value.login==='string'?value.login:'',origin:typeof value.origin==='string'?value.origin:''};
     }
   } catch { /* A new operator has no preference file yet. */ }
   return {};
 }
 
-function savePrefs({login,origin}) {
+function savePrefs({login,origin,wsOrigin}) {
   const owner=lstatSync(setting);
   if (realpathSync(setting)!==setting || !owner.isDirectory() || owner.uid!==process.getuid?.() || (owner.mode&0o022))
     throw new Error('无法安全保存界面偏好。');
   const d=mkdtempSync(join(setting,'.hh-prefs-'));
   try {
     const path=join(d,'prefs');
-    writeFileSync(path,JSON.stringify({login,origin})+'\n',{mode:0o600,flag:'wx'});
+    writeFileSync(path,JSON.stringify({login,origin,wsOrigin})+'\n',{mode:0o600,flag:'wx'});
     renameSync(path,preferences);
   } finally { rmSync(d,{recursive:true,force:true}); }
 }
@@ -82,7 +83,7 @@ function registrationKey(name) {
 
 const pending=data=>data?.activation && data.activation!=='active';
 
-export async function runMenu({ask,pick,write=console.log,ctl:run=runCtl,upgrade=stageUpgrade,prefs=readPrefs(),remember=savePrefs,onboarding=agentOnboarding}) {
+export async function runMenu({ask,pick,broker=brokerCommand,write=console.log,ctl:run=runCtl,upgrade=stageUpgrade,prefs=readPrefs(),remember=savePrefs,onboarding=agentOnboarding}) {
   const askValue=async (label,defaultValue='')=>{
     const raw=(await ask(defaultValue ? label+' ['+defaultValue+']：' : label+'：')).trim();
     return raw||defaultValue;
@@ -118,7 +119,14 @@ export async function runMenu({ask,pick,write=console.log,ctl:run=runCtl,upgrade
   };
 
   const printOnboarding=(id,origin)=>{
-    try { write('=== 从下一行开始复制给 Agent（不含 token） ===\n'+onboarding({worker:id,origin})+'\n=== 复制结束 ==='); }
+    try {
+      const prompt=onboarding({worker:id,origin});
+      if(prefs.wsOrigin!==origin){
+        prefs={...prefs,wsOrigin:origin};
+        try{remember(prefs);}catch{write('未保存独立 WSS 入口偏好。');}
+      }
+      write('=== 从下一行开始复制给 Agent（不含 token） ===\n'+prompt+'\n=== 复制结束 ===');
+    }
     catch(error) { write('可从菜单 7 重新生成接入提示词。'+error.message); }
   };
 
@@ -134,7 +142,9 @@ export async function runMenu({ask,pick,write=console.log,ctl:run=runCtl,upgrade
     }
     if (choice==='0' || choice==='q' || choice==='退出') return;
     try {
-      if (choice==='1') {
+      if(choice==='8')await board({pick,write,run:broker});
+      else if(choice==='9')await manage({pick,write,run:broker,askValue,confirm});
+      else if (choice==='1') {
         const repo=requireValue(await askValue('GitHub 仓库，格式 owner/repo'));
         const login=requireValue(await askValue('维护者 GitHub 用户名',prefs.login||repo.split('/')[0]));
         const origin=requireValue(await askValue('公网 HTTPS 入口',prefs.origin));
@@ -156,18 +166,18 @@ export async function runMenu({ask,pick,write=console.log,ctl:run=runCtl,upgrade
           added.webhook.status.startsWith('existing')?'已有同 URL 的 Hook；请核对一次真实签名投递。':'暂未确认；用菜单 5 补建。')+
           (added.webhook.id?' ID '+added.webhook.id:''));
         else write('下一步：GitHub → Settings → Webhooks，选 JSON、Issues 和 Pull request reviews。');
-        prefs={login:identity.maintainer,origin};
+        prefs={...prefs,login:identity.maintainer,origin};
         try { remember(prefs); } catch { write('本次登记不受影响，下次可能需要重填用户名和入口。'); }
         if (worker!=='-') {
           const addedWorker=await run(['worker','add',worker,key]);
           token(addedWorker);
-          if(!pending(addedWorker))printOnboarding(worker,origin);
+          if(!pending(addedWorker))printOnboarding(worker,prefs.wsOrigin||origin);
         }
       } else if (choice==='2') {
         const key=await chooseRepo();
         if(!key)continue;
         const name=requireValue(await askValue('执行器名称',key+'-dev'));
-        const origin=await askValue('WebSocket 公网 HTTPS 入口（留空可用菜单 7 补填）',prefs.origin);
+        const origin=await askValue('WebSocket 公网 HTTPS 入口（非 443 请写端口）',prefs.wsOrigin||prefs.origin);
         if (await confirm('给 '+key+' 登记执行器 '+name)) {
           const addedWorker=await run(['worker','add',name,key]);
           token(addedWorker);
@@ -253,7 +263,7 @@ export async function runMenu({ask,pick,write=console.log,ctl:run=runCtl,upgrade
         if(pick && selected==='0')continue;
         const worker=workers[Number(selected)-1];
         if(!/^[1-9][0-9]*$/.test(selected) || !worker)throw new Error('请选择有效的执行器。');
-        const origin=requireValue(await askValue('WebSocket 的公网 HTTPS 入口（如 https://hooks.example.org，不加路径）',prefs.origin));
+        const origin=requireValue(await askValue('WebSocket 的公网 HTTPS 入口（非 443 请写端口，不加路径）',prefs.wsOrigin||prefs.origin));
         printOnboarding(worker.id,origin);
       } else if (choice==='6') {
         const sha=requireValue(await askValue('待部署的完整 40 位 SHA'));

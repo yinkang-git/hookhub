@@ -58,7 +58,7 @@ export function loadAppCredential(path,{crypto=crypt,owner=0}={}) {
   } finally { closeSync(fd); }
 }
 
-function appJWT(app,now) {
+export function appJWT(app,now) {
   const encode=x=>Buffer.from(JSON.stringify(x)).toString('base64url');
   const data=encode({alg:'RS256',typ:'JWT'})+'.'+encode({iss:String(app.appId),iat:now-60,exp:now+480});
   return data+'.'+sign('RSA-SHA256',Buffer.from(data),app.key).toString('base64url');

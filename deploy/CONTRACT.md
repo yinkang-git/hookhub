@@ -21,3 +21,9 @@
 - 由非 root 专用操作账号获取代码，checkout 与运行树分离；管理员审核完整 SHA 及其在已核实 `origin/main` 第一父链上的位置。管理员导入审核过的版本包，生产部署工具不联网、不在 checkout 中运行特权代码；无网主机用相同机制离线导入。
 - `prepare` 只构建和验证快照；`deploy` / `rollback` 切换已批准版本并核验回环健康与准确 SHA。保持服务与持久化状态隔离，不操作代理。
 - 版本变更经 PR 和测试进入 `main`。只有合并后才给审核通过的实际 `main` 提交打对应版本 tag，记录完整 40 位 SHA 和 tag。不得用 PR head 替代发布提交。
+
+## 可选的独立 GitBroker
+
+- 此功能默认关闭。HookHub 仍不持有代码读写凭据，不执行开发任务。启用后通过受文件权限约束的 Unix Socket 向独立 Broker 证明收件人与当前订阅；不传 Webhook 密钥、Worker token、原文或租约。原有 WS v1、HTTP 和 state-format 1 均保持不变。
+- 维护者显式为仓库选择 notify / start / revise。设备身份、已签收信号和有效注册范围是必要条件；独立 Broker 用专属 App 再核实 GitHub 仓库 ID、当前 Issue 状态、就绪标签和最近加标人。授权只绑定该设备、本轮任务、基础提交、目标和任务分支。Review 仍须人工核准具体信号，不自动批准或合并。
+- 开发端可以通过配对客户端委托 GitBroker 读取代码、受控推送任务分支及创建 PR。由客户端指定任意远端、任意 GitHub API、推主分支或改保护规则均不受支持。设备凭据永不进入构建任务。Broker 与接收服务分开运行，配置、账本、App、权限与恢复独立。见 [操作与回滚](GITBROKER.md)。

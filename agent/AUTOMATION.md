@@ -1,0 +1,21 @@
+# HGC 自动开发客户端
+
+只在具备独立执行环境、获授权的设备上启动。普通 receive.mjs 仍只收件。自动模式需要独立 Broker、设备配对和服务端策略，服务端默认 notify。不要让模型获得设备凭据、配对码、GitHub 凭据或控制账号的 shell。
+
+1. 用 hh → 9 → 5 生成无凭据提示词，核验固定版本和全部文件。入口非 443 必须明确端口。控制端和构建端用 Node 24+、Git，均无需 gh 或 PAT。先用 hh → 9 → 1 生成配对码，在本机专用账户执行 `node agent/hgc.mjs pair HTTPS_BROKER WSS_WORKER_URL`，按提示依次输入原 Worker token、配对码。勿与原 listen 抢同一个连接。配对码五分钟一次有效。Windows 用当前用户 DPAPI；Linux 依赖专用用户目录 0700 和文件 0600，未做额外磁盘加密。换机先撤销旧设备并轮换 Worker token，移走旧身份文件后重新配对。
+2. 在独立、低权限构建账户或临时虚拟机安装相同文件。构建环境不得挂载控制账户目录，不得继承 GitHub 凭据、SSH agent、生产配置或宿主机管理权限。按仓库配置模型与测试程序，使用受信任的绝对路径和固定参数。示例（替换路径、仓库及具体 CLI 参数）：
+
+```json
+{"repositories":{"example/sample":{"agent":["/usr/local/bin/pi","-p","--no-session"],"test":["/usr/bin/node","--test"]}}}
+```
+
+模型程序从 stdin 获取任务，在当前目录提交 Git commit，退出 0 后，运行器将基础包和候选提交包重建到新的临时工作区后再运行测试。测试不会继承原工作区内未提交的文件、依赖目录和模型进程环境。需要安装依赖时，请在受控测试程序中独立准备。模型供应商身份仅配置在隔离执行环境，限制费用和访问范围。固定测试命令不保证仓库代码可信，仍需隔离执行。配置文件置于工作区外，禁止模型修改。每次调用构建机执行 `node agent/runner.mjs /absolute/path/profile.json`，stdin 和 stdout 仅传输一份 JSON，包含 Git pack，不传递控制端凭据。禁止输出启动横幅。构建账户必须有额外的进程组清理、磁盘、网络和时间限制。
+3. 控制端准备私有 JSON 文件（Linux 0600）。可通过预配置 SSH 别名访问构建环境，关闭转发，固定主机密钥与远端强制命令。示例：
+
+```json
+{"launcher":"/usr/bin/ssh","args":["-T","-o","BatchMode=yes","-o","ForwardAgent=no","isolated-builder","/usr/bin/node /opt/hgc/agent/runner.mjs /etc/hgc/profile.json"]}
+```
+
+Windows 可配置系统 OpenSSH 的绝对路径。launcher 是管理员受信任的隔离边界，禁止指向仓库脚本或直接在控制账户下运行构建程序。先验证隔离后运行 `node agent/hgc.mjs serve /absolute/path/client.json`。保持前台或由用户级服务管理，等待 ready。仅在 WSS 发出 ready 后开始扫描。首次运行会处理该 WSS 地址下仍待处理的历史消息，启用前用 inbox 复核清单并标记过期项。不要并发运行同一身份的多个实例。
+4. 无人值守路径在回执后取信号，复核当前授权，以任务 ID 保存本地阶段。构建失败或阶段不明时阻塞，不自动重复付费调用。提交包保存在控制端私有目录，提交成功删除。若 Broker 已进入 publishing 但提交包丢失，请人工核实任务分支与 PR，客户端不会重启模型。遇 blocked / stale 保留现场，维护者核查后移除并重新添加就绪标签产生新授权。Review 要求维护者在 hh 单独批准对应信号。服务端撤销能阻止后续 API，已开始的本机进程须单独停止。
+5. 手工路径仅供可信操作员在隔离设备使用：停止常驻客户端，用 `node agent/hgc.mjs task checkout SIGNAL` 获取工作区，完成本地提交和测试后用 `task submit SIGNAL`，或 `task block SIGNAL`。不要在有凭据的控制账户上运行不可信代码。提交完成后在原收件箱 mark。此路径不代替 CI 或人工审核。

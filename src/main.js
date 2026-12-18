@@ -1,4 +1,4 @@
-import { readFileSync, statSync } from 'node:fs';
+import { chmodSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { openStore } from './store.js';
 import { createHub, loadRegistry } from './hub.js';
@@ -48,6 +48,18 @@ async function close() {
   store.close();
 }
 try {
+  if(process.env.HOOKHUB_PROOF_SOCKET){
+    const path=process.env.HOOKHUB_PROOF_SOCKET;
+    if(!path.startsWith('/run/'))throw Error('Invalid private socket');
+    const {proofServer}=await import('./delivery-proof.js');
+    const proof=proofServer(store,()=>registry);
+    listeners.push(proof);
+    await new Promise((resolve,reject)=>{
+      proof.once('error',reject);
+      proof.listen({path},resolve);
+    });
+    chmodSync(path,0o660);
+  }
   await listen(LOOPBACK);
   if (extraBind) await listen(extraBind, true);
   if (workerSocket) await bind(workerSocket.server,wsSettings.port,wsSettings.address);
