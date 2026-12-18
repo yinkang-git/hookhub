@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import {isAbsolute,join,resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {mkdirSync,readFileSync,writeFileSync,existsSync,renameSync} from 'node:fs';
+import {mkdirSync,rmSync,readFileSync,writeFileSync,existsSync,renameSync} from 'node:fs';
 import {spawn} from 'node:child_process';
 import {setTimeout as delay} from 'node:timers/promises';
 import {endpoints,privatePath,vault} from './vault.mjs';
@@ -40,7 +40,7 @@ export async function submit(api,task,dir){
 }
 
 // A trusted launcher must isolate the model and build subprocesses from this account.
-export function launch(config,job,dir){
+export function launch(config,job,bundle){
   if(!isAbsolute(config.launcher)||!Array.isArray(config.args)||!config.args.every(x=>typeof x==='string'))
     throw Error('Invalid launcher');
   const remaining=job.task.expires-Date.now();
@@ -48,11 +48,24 @@ export function launch(config,job,dir){
   return new Promise((resolve,reject)=>{
     const child=spawn(config.launcher,config.args,{
       env:{PATH:process.env.PATH,SystemRoot:process.env.SystemRoot},windowsHide:true,
-      timeout:Math.min(remaining,8*3600000),killSignal:'SIGKILL',stdio:['pipe','ignore','ignore']});
+      timeout:Math.min(remaining,8*3600000),killSignal:'SIGKILL',stdio:['pipe','pipe','ignore']});
     child.on('error',reject);
-    child.on('close',code=>code===0?resolve():reject(Error('Launcher failed')));
+    const parts=[];
+    let total=0;
+    child.stdout.on('data',chunk=>{
+      total+=chunk.length;
+      if(total>23*1024*1024)child.kill('SIGKILL');else parts.push(chunk);
+    });
+    child.on('close',code=>{
+      if(code!==0||total>23*1024*1024)return reject(Error('Launcher failed'));
+      try{
+        const {head,pack}=JSON.parse(Buffer.concat(parts));
+        if(!/^[a-f0-9]{40}$/.test(head)||typeof pack!=='string')throw Error('Invalid result');
+        resolve({head,pack});
+      }catch{reject(Error('Invalid result'));}
+    });
     child.stdin.on('error',()=>{});
-    child.stdin.end(JSON.stringify({dir,repository:job.slug,issue:job.task.issue,branch:job.task.branch,
+    child.stdin.end(JSON.stringify({bundle,repository:job.slug,issue:job.task.issue,branch:job.task.branch,
       title:job.issue.title,body:job.issue.body,feedback:job.feedback,budgetCents:job.task.cost,deadline:job.task.expires})+'\n');
   });
 }
@@ -62,26 +75,29 @@ export async function processEvent({api,inbox,root,event,config,execute=launch})
   const t=job.task;
   if(!/^[a-f0-9-]{36}$/.test(t.task))throw Error('Invalid task');
   if(['submitted','merged','closed'].includes(t.state)){inbox.mark(String(event.id));return t;}
-  if(!['working','publishing'].includes(t.state))throw Error('inactive');
+  if(!['working','publishing'].includes(t.state)||t.expires<=Date.now())throw Error('inactive');
   const work=join(root,t.task), marker=work+'.phase';
   const phase=()=>existsSync(marker)?readFileSync(marker,'utf8'):'new';
   const save=value=>{writeFileSync(marker+'.tmp',value,{mode:0o600});renameSync(marker+'.tmp',marker);};
   if(phase()==='new'){
     await api('report',{task:t.task,stage:'coding'});
-    if(existsSync(work))throw Error('Uncertain checkout');
-    await checkout(api,t,work);
-    save('running');
-    try{await execute(config,job,work);}
-    catch{save('failed');}
-    if(phase()==='running')save('tested');
+    const source=await api('checkout',{task:t.task});
+    if(source.head!==t.base)throw Error('Wrong base');
+    writeFileSync(marker,'running',{flag:'wx',mode:0o600});
+    try{
+      const pack=await execute(config,job,source);
+      writeFileSync(work+'.json',JSON.stringify(pack),{flag:'wx',mode:0o600});
+      save('tested');
+    }catch{save('failed');}
   }
   if(phase()!=='tested'){
     await api('block',{task:t.task});
     throw Error('inactive');
   }
   if(t.state==='working')await api('report',{task:t.task,stage:'tested'});
-  const result=await submit(api,t,work);
+  const result=await api('submit',{task:t.task,bundle:JSON.parse(readFileSync(work+'.json','utf8'))});
   if(result.state!=='submitted')throw Error('Not submitted');
+  rmSync(work+'.json',{force:true});
   inbox.mark(String(event.id));
   return result;
 }
@@ -129,6 +145,7 @@ async function main([cmd,a,b,...extra]){
   if(cmd==='pair'&&a&&b&&!extra.length){
     if(existsSync(join(storage.dir,'identity')))throw Error('Already paired');
     const info=endpoints(a,b);
+    console.log('Broker '+info.origin+'  |  Worker '+info.wss);
     const receiver=await tokenFromTty();
     const code=await tokenFromTty('Pairing code');
     const {token}=await client(info)('pair',code);

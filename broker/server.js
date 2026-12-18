@@ -71,7 +71,7 @@ export function createBroker(db,options){
       send(200,result);
     }catch(e){
       const reason=e instanceof Denied?e.message:'unavailable';
-      if(worker)db.log(worker,null,'request:'+reason);
+      if(worker&&!['no-confirmed-delivery','notify-only','review-unconfirmed','budget'].includes(reason))db.log(worker,null,'request:'+reason);
       send(e instanceof Denied?403:503,{error:reason});
     }finally{if(worker)pending.delete(worker);}
   });

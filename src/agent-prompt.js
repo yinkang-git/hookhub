@@ -30,3 +30,28 @@ export function agentOnboarding({worker,origin,revision=readRevision()}) {
     '4. 确认出现 ready，再用 node receive.mjs inbox '+endpoint+' 查看队列。接下来按 Skill 处理：只接已复核且授权的 Issue；Review 只通知，得到我确认后才继续修改。GitHub 写权限使用本机已授权的身份，不从 HookHub 获取；不要合并或部署。',
   ].join('\n');
 }
+
+export function automationPrompt({worker,origin,broker,revision=readRevision()}){
+  if(!SHA.test(revision??'')||!safeId.test(worker))throw Error('需要已部署版本及有效的执行器 ID。');
+  const endpoint=value=>{
+    const parsed=new URL(value);
+    if(parsed.protocol!=='https:'||parsed.origin!==value||!/^https:\/\/[a-z0-9.:-]+$/.test(value))
+      throw Error('请填写规范 HTTPS 入口，非 443 需明确端口，末尾不要加路径。');
+    return parsed;
+  };
+  const wss='wss://'+endpoint(origin).host+'/v1/ws/workers/'+worker;
+  const api=endpoint(broker).origin;
+  const files=['agent/hgc.mjs','agent/vault.mjs','agent/receive.mjs','agent/runner.mjs',
+    'agent/AUTOMATION.md','broker/git.js','broker/state.js'];
+  return [
+    '在设备控制账户的专用工具目录安装 HookHub 自动开发客户端，保持 agent/ 和 broker/ 子目录。',
+    '检查 Node 24+、Git，按下面固定 SHA 下载，逐个校验 SHA-256 后再读取 agent/AUTOMATION.md。禁止用管理员权限运行。',
+    ...files.map(path=>createHash('sha256').update(readFileSync(new URL('../'+path,import.meta.url))).digest('hex')+
+      '  '+sourceRoot+'/'+revision+'/'+path),
+    '核对两个入口后，在操作员可见的真实终端执行：',
+    'node agent/hgc.mjs pair '+api+' '+wss,
+    '用户在终端隐藏输入 Worker token 和五分钟配对码，不得进入聊天。停用同身份的旧 listen。',
+    '只使用操作员预先配置的隔离执行器与固定测试命令。没有隔离环境时停在配对步骤，不自行授予权限。',
+    '使用 node agent/hgc.mjs serve <私有配置绝对路径> 常驻。不得合并或部署。',
+  ].join('\n');
+}

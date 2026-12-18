@@ -24,7 +24,7 @@ export function openBroker(path,now=Date.now){
       worker TEXT NOT NULL, signal INTEGER UNIQUE NOT NULL, kind TEXT NOT NULL,
       branch TEXT NOT NULL, base TEXT NOT NULL, target TEXT NOT NULL, state TEXT NOT NULL,
       expires INTEGER NOT NULL, created INTEGER NOT NULL, updated INTEGER NOT NULL,
-      pr INTEGER, head TEXT, cost INTEGER DEFAULT 0, attempts INTEGER DEFAULT 1,
+      pr INTEGER, head TEXT, cost INTEGER DEFAULT 0,
       UNIQUE(repo,issue,epoch));
     CREATE INDEX IF NOT EXISTS task_slots ON tasks(worker,state,expires);
     CREATE INDEX IF NOT EXISTS task_recent ON tasks(updated DESC);

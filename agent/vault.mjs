@@ -11,7 +11,7 @@ function protect(bytes,reverse){
     $b=[Convert]::FromBase64String([Console]::ReadLine())
     $r=[Security.Cryptography.ProtectedData]::${operation}($b,$null,'CurrentUser')
     [Console]::WriteLine([Convert]::ToBase64String($r))`;
-  const result=spawnSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',script],
+  const result=spawnSync(join(process.env.SystemRoot,'System32','WindowsPowerShell','v1.0','powershell.exe'),['-NoProfile','-NonInteractive','-Command',script],
     {input:bytes.toString('base64')+'\n',encoding:'utf8',windowsHide:true,timeout:10000});
   if(result.status!==0 || !result.stdout.trim())throw Error('Windows DPAPI unavailable');
   return Buffer.from(result.stdout.trim(),'base64');

@@ -1,7 +1,7 @@
 import {createPrivateKey} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
-import {openBroker,check,id} from './state.js';
+import {openBroker,check,id,digest} from './state.js';
 import {createBroker,proofClient} from './server.js';
 import {github} from './github.js';
 import {transport} from './git.js';
@@ -17,6 +17,7 @@ if(cmd==='serve'){
   check(key.asymmetricKeyType==='rsa'&&key.asymmetricKeyDetails.modulusLength>=2048);
   const {server,jobs}=createBroker(db,{policies:policy.repositories,git:transport,
     session:github({key,appId:policy.appId}),proof:proofClient('/run/hookhub-proof/delivery.sock')});
+  db.log('admin',null,'policy:'+digest(JSON.stringify(policy.repositories)));
   server.listen(policy.port,'127.0.0.1');
   let running=false;
   const timer=setInterval(async()=>{

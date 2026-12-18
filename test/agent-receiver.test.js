@@ -94,3 +94,12 @@ test('status reports only offline pending count and runtime',async t=>{
   inbox.mark('5');
   assert.equal(status().pending,0);
 });
+
+test('automated onboarding pins runner and client separately without including secrets',async()=>{
+  const {automationPrompt}=await import('../src/agent-prompt.js');
+  const config={worker:'demo',origin:'https://example.org:8443',broker:'https://broker.example.org',revision:'a'.repeat(40)};
+  const prompt=automationPrompt(config);
+  assert.match(prompt,/wss:\/\/example.org:8443\/v1\/ws\/workers\/demo/);
+  assert.equal(prompt.match(/^[0-9a-f]{64}  https:/gm).length,7);
+  assert.throws(()=>automationPrompt({...config,broker:'https://user:pass@example.org'}));
+});
