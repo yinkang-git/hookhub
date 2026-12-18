@@ -1,4 +1,4 @@
-# HookHub 契约 v3
+# HookHub 契约 v4
 
 本文是 HookHub 唯一的长期约定。代码、测试、文档与本文冲突时，以本文为准修正；修改本文须走 PR，并按第 9 节更新版本。条款中“必须”“禁止”是硬性要求，“默认”可由部署方按条款允许的方式覆盖。仓库只保存能力、模板和安全基线；站点地址、端口取值、证书、防火墙、DNS、限流参数和凭据由部署方单独管理，不进仓库。
 
@@ -64,7 +64,7 @@
 - **B6** `agent/` 分支上的 CI 运行的是模型写的代码，必须视为不可信：不得获得 secrets、写权限令牌或 self-hosted runner。未满足前仓库只能用 `notify`。
 - **B7** 构建端与控制端分账户隔离；构建失败或阶段不明时阻塞任务，不自动重复调用模型。
 
-验证：`test/broker.test.js`、`test/automation.test.js`、`test/gitbroker-git.test.js`、`test/runner.test.js`。操作步骤见 [GITBROKER.md](GITBROKER.md)。
+验证：`test/broker.test.js`、`test/automation.test.js`、`test/gitbroker-git.test.js`、`test/runner.test.js`、`test/failure-codes.test.js`。操作步骤见 [GITBROKER.md](GITBROKER.md)。
 
 ## 6. 主机、用户与资源
 
@@ -100,10 +100,15 @@
 | GitBroker API | v1：`/v1/broker/<op>` | `broker/server.js` |
 | Hub 状态格式 | state-format 1 | `deploy/state-format`、`src/store.js` |
 | Broker 数据库 | `user_version` 1 | `broker/state.js` |
+| hgc 日志与失败码 | 码表 1 | `agent/hgc.mjs`、[AUTOMATION.md](../agent/AUTOMATION.md) 第 4 步 |
 
-- **V1** 不兼容的改动必须提升对应版本号，并在 PR 中写明兼容性、迁移、回滚和运维影响。兼容的扩展（新增可选字段、新拒绝码）不提升版本号，但同样写入 PR。
+- **V1** 不兼容的改动必须提升对应版本号，并在 PR 中写明兼容性、迁移、回滚和运维影响。兼容的扩展（新增可选字段、新拒绝码）不提升版本号，但同样写入 PR；Broker 新增拒绝码须同时加入 `agent/hgc.mjs` 的客户端白名单，由 `test/failure-codes.test.js` 核对。hgc 已有失败码的改名、拆分或删除属于不兼容改动，PR 须写明受影响的告警规则。
 - **V2** 部署工具拒绝不认识的状态格式；本仓库不提供跨状态格式的自动迁移。
 - **V3** 本契约的修订提升标题中的版本号，并列出与上一版的差异。
+
+## 附：v4 相对 v3 的变化
+
+- **D5** 第 9 节新增“hgc 日志与失败码”一行，V1 写明客户端白名单须与 Broker 拒绝码同步，已有失败码的改名、拆分或删除按不兼容改动处理。其余条款不变。
 
 ## 附：v3 相对 v2 的变化
 

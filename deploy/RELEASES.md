@@ -1,6 +1,6 @@
 # HookHub 按提交部署与回滚
 
-[契约 v3](CONTRACT.md) 第 7 节区分 checkout 与运行目录。 已安装 [`hh` 菜单](QUICKSTART.md)且服务器能访问 GitHub 时，可在菜单选「按 SHA 升级部署」；离线或首次安装沿用下方命令。维护者审核完整 40 位 SHA 并操作版本切换；服务不自动跟踪最新代码，部署不访问 GitHub，也不触碰[公网入口](PRODUCTION.md)。
+[契约 v4](CONTRACT.md) 第 7 节区分 checkout 与运行目录。 已安装 [`hh` 菜单](QUICKSTART.md)且服务器能访问 GitHub 时，可在菜单选「按 SHA 升级部署」；离线或首次安装沿用下方命令。维护者审核完整 40 位 SHA 并操作版本切换；服务不自动跟踪最新代码，部署不访问 GitHub，也不触碰[公网入口](PRODUCTION.md)。
 
 ## 一次性隔离
 
