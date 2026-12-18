@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
 import { agentOnboarding } from './agent-prompt.js';
+import { home, admin, terminal, summary } from './terminal.js';
 import { stageUpgrade } from './upgrade-ui.js';
 
 const ctl=fileURLToPath(new URL('./ctl.js',import.meta.url));
@@ -81,7 +82,7 @@ function registrationKey(name) {
 
 const pending=data=>data?.activation && data.activation!=='active';
 
-export async function runMenu({ask,write=console.log,ctl:run=runCtl,upgrade=stageUpgrade,prefs=readPrefs(),remember=savePrefs,onboarding=agentOnboarding}) {
+export async function runMenu({ask,pick,write=console.log,ctl:run=runCtl,upgrade=stageUpgrade,prefs=readPrefs(),remember=savePrefs,onboarding=agentOnboarding}) {
   const askValue=async (label,defaultValue='')=>{
     const raw=(await ask(defaultValue ? label+' ['+defaultValue+']：' : label+'：')).trim();
     return raw||defaultValue;
@@ -91,11 +92,24 @@ export async function runMenu({ask,write=console.log,ctl:run=runCtl,upgrade=stag
   const chooseRepo=async ()=>{
     const {repositories}=await run(['auth','status']);
     if (!repositories.length) throw new Error('还没有仓库。先选 1 添加。');
+    if(pick){
+      const value=await pick('选择仓库',repositories.map((r,i)=>[String(i+1),r.key,r.paused?'已暂停':'启用']),
+        '已登记仓库  /  '+repositories.length);
+      if(value==='0')return null;
+      return repositories[Number(value)-1].key;
+    }
     repositories.forEach((repo,i)=>write((i+1)+'  '+repo.key+(repo.paused?'（已暂停）':'')));
     const choice=await askValue('选择仓库编号',repositories.length===1?'1':'');
     const selected=repositories[Number(choice)-1];
     if (!selected || !/^[1-9][0-9]*$/.test(choice)) throw new Error('没有选择有效仓库。');
     return selected.key;
+  };
+  const chooseWorker=async status=>{
+    if(!pick)return requireValue(await askValue('执行器名称'));
+    const workers=status.workers.filter(w=>!w.revoked);
+    if(!workers.length)throw new Error('没有可用的执行器。');
+    const selected=await pick('选择执行器',workers.map((w,i)=>[String(i+1),w.id,'主仓库 '+w.repository]));
+    return selected==='0'?null:workers[Number(selected)-1].id;
   };
   const changed=result=>write(pending(result)?'已保存，服务尚未确认生效。请用菜单 4 重试，不要重复登记。':'已生效。');
   const token=result=>{
@@ -109,8 +123,15 @@ export async function runMenu({ask,write=console.log,ctl:run=runCtl,upgrade=stag
   };
 
   for (;;) {
-    write(menu);
-    const choice=await askValue('选择');
+    let choice;
+    if(pick){
+      let status;
+      try { status=await run(['auth','status']); } catch { /* first setup or inaccessible registry */ }
+      choice=await pick('管理台',home,summary(status));
+    } else {
+      write(menu);
+      choice=await askValue('选择');
+    }
     if (choice==='0' || choice==='q' || choice==='退出') return;
     try {
       if (choice==='1') {
@@ -144,6 +165,7 @@ export async function runMenu({ask,write=console.log,ctl:run=runCtl,upgrade=stag
         }
       } else if (choice==='2') {
         const key=await chooseRepo();
+        if(!key)continue;
         const name=requireValue(await askValue('执行器名称',key+'-dev'));
         const origin=await askValue('WebSocket 公网 HTTPS 入口（留空可用菜单 7 补填）',prefs.origin);
         if (await confirm('给 '+key+' 登记执行器 '+name)) {
@@ -154,6 +176,7 @@ export async function runMenu({ask,write=console.log,ctl:run=runCtl,upgrade=stag
         }
       } else if (choice==='3') {
         const key=await chooseRepo();
+        if(!key)continue;
         const filter=await askValue('筛选 issue:123 / pr:456 / delivery:ID（留空看最近记录）');
         const rows=await run(['queue',key,...(filter?[filter]:[])]);
         if (!rows.length) write('没有匹配的投递。');
@@ -166,10 +189,11 @@ export async function runMenu({ask,write=console.log,ctl:run=runCtl,upgrade=stag
         for (const w of s.workers) write(w.id+' → '+w.repository+'：'+(w.revoked?'已注销':'已登记'));
         if (await confirm('要重新加载已保存的配置吗')) changed(await run(['reload']));
       } else if (choice==='5') {
-        write(credentialMenu+' · 7 补建 Webhook · 8 执行器订阅');
-        const action=await askValue('选择');
+        if(!pick)write(credentialMenu+' · 7 补建 Webhook · 8 执行器订阅');
+        const action=pick?await pick('凭证与订阅',admin,'变更前会再次确认'):await askValue('选择');
         if (['1','2','3','7'].includes(action)) {
           const key=await chooseRepo();
+          if(!key)continue;
           const mode={'1':'pause','2':'resume','3':'rotate','7':'hook'}[action];
           const args=['repo',mode,key];
           if (['3','7'].includes(action)) args.push(requireValue(await askValue('GitHub 仓库，格式 owner/repo')),
@@ -182,19 +206,33 @@ export async function runMenu({ask,write=console.log,ctl:run=runCtl,upgrade=stag
             else changed(result);
           }
         } else if (['4','5'].includes(action)) {
-          const id=requireValue(await askValue('执行器名称'));
+          const id=await chooseWorker(pick?await run(['auth','status']):null);
+          if(!id)continue;
           if (await confirm((action==='4'?'轮换':'注销')+'执行器 '+id+'，旧 token 会失效')) {
             const result=await run(['worker',action==='4'?'rotate':'revoke',id]);
             if (action==='4') token(result); else changed(result);
           }
         } else if (action==='8') {
           const status=await run(['auth','status']);
-          for (const r of status.repositories) write('仓库：'+r.key);
-          for (const w of status.workers.filter(w=>!w.revoked))
-            write(w.id+' → '+(w.wsRepositories?.join('、')||'无'));
-          const id=requireValue(await askValue('执行器名称'));
-          const keys=requireValue(await askValue('完整订阅列表（仓库简称，用空格分开；输入 - 关闭 WebSocket 订阅）')).split(/\s+/);
-          if (await confirm('确认替换 '+id+' 的订阅：'+keys.join('、')))
+          if(!pick){
+            for (const r of status.repositories) write('仓库：'+r.key);
+            for (const w of status.workers.filter(w=>!w.revoked))
+              write(w.id+' → '+(w.wsRepositories?.join('、')||'无'));
+          }
+          const id=await chooseWorker(status);
+          if(!id)continue;
+          let keys;
+          if(pick){
+            const worker=status.workers.find(w=>w.id===id);
+            keys=await pick('编辑订阅',status.repositories.map(r=>[r.key,r.key,r.paused?'已暂停':'启用']),
+              id+'  /  清空将关闭 WebSocket',worker.wsRepositories??[worker.repository]);
+            if(keys==='0')continue;
+            if(keys.length>32)throw new Error('最多订阅 32 个仓库。');
+            if(!keys.length)keys=['-'];
+          } else {
+            keys=requireValue(await askValue('完整订阅列表（仓库简称，用空格分开；输入 - 关闭 WebSocket 订阅）')).split(/\s+/);
+          }
+          if (await confirm(keys[0]==='-'?'确认关闭 '+id+' 的 WebSocket 订阅':'确认替换 '+id+' 的订阅：'+keys.join('、')))
             changed(await run(['worker','subscriptions',id,...keys]));
         } else if (action==='6') {
           write('先在 GitHub 安装只允许管理 Webhooks 的 App。这里只读取其私有 PEM 文件，不把密钥粘进界面。');
@@ -209,8 +247,10 @@ export async function runMenu({ask,write=console.log,ctl:run=runCtl,upgrade=stag
         const state=await run(['auth','status']);
         const workers=state.workers.filter(w=>!w.revoked && (w.wsRepositories ?? [w.repository]).length);
         if(!workers.length)throw new Error('没有已启用 WebSocket 订阅的执行器。先选 2 添加，或用菜单 5 → 8 修改订阅。');
-        workers.forEach((worker,index)=>write((index+1)+'  '+worker.id));
-        const selected=await askValue('执行器编号',workers.length===1?'1':'');
+        if(!pick)workers.forEach((worker,index)=>write((index+1)+'  '+worker.id));
+        const selected=pick?await pick('选择执行器',workers.map((w,i)=>[String(i+1),w.id,
+          '订阅 '+(w.wsRepositories??[w.repository]).length+' 个仓库'])):await askValue('执行器编号',workers.length===1?'1':'');
+        if(pick && selected==='0')continue;
         const worker=workers[Number(selected)-1];
         if(!/^[1-9][0-9]*$/.test(selected) || !worker)throw new Error('请选择有效的执行器。');
         const origin=requireValue(await askValue('WebSocket 的公网 HTTPS 入口（如 https://hooks.example.org，不加路径）',prefs.origin));
@@ -237,6 +277,11 @@ export async function runMenu({ask,write=console.log,ctl:run=runCtl,upgrade=stag
 async function main() {
   if (process.argv.includes('--help')) { console.log(menu); return; }
   if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error('请在交互式终端输入 hh；脚本使用 hookhubctl。');
+  if(process.env.TERM && process.env.TERM!=='dumb' && process.stdout.columns>=34 && process.stdout.rows>=10){
+    try { await runMenu(terminal()); }
+    catch(error){if(error.name!=='AbortError')throw error;}
+    return;
+  }
   const rl=createInterface({input:process.stdin,output:process.stdout});
   const ctrl=new AbortController();
   rl.once('SIGINT',()=>ctrl.abort());
