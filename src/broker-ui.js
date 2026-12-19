@@ -29,18 +29,28 @@ export async function board({pick,write,run}){
   }else for(const [,name,detail] of items)write(name+'  '+detail);
 }
 const workerPattern=/^[\w][\w.-]{0,63}$/;
+const signalPattern=/^[1-9][0-9]{0,15}$/;
+// One fact per short line, long values wrapped, so the confirmation stays
+// readable on the narrowest supported terminal (about 29 visible columns).
+const factLines=(label,value,size=20)=>{
+  const text=String(value),lines=[];
+  for(let i=0;i<text.length||!i;i+=size)lines.push((i?'  ':label+' ')+text.slice(i,i+size));
+  return lines;
+};
 // Lists the Review signals Hub recorded for a repository, so the operator
 // picks one instead of copying a numeric ID from logs. Only the fields below
-// are rendered; leases and tokens never reach the screen (K2).
-async function chooseReviewSignal({pick,write,chooseRepo,queue}){
-  const key=await chooseRepo();
-  if(!key)return null;
-  const rows=(await queue(['queue',key])).filter(r=>r.kind==='review-signal'&&Number.isSafeInteger(r.id)&&r.id>0);
-  if(!rows.length){write('最近 50 条投递里没有 Review 信号。');return null;}
-  const items=rows.map((r,i)=>[String(i+1),'PR #'+r.pr+'  ·  Review '+r.review,
-    r.state+'  ·  尝试 '+r.attempts+' 次  ·  信号 #'+r.id+(r.worker?'  ·  '+r.worker:'')]);
-  const n=await pick('选择 Review 信号',items,key+'  /  开工前 Broker 仍会向 GitHub 复核 CHANGES_REQUESTED');
-  return n==='0'?null:rows[Number(n)-1];
+// are rendered; leases and tokens never reach the screen (K2). The label is the
+// Review ID alone: it is what tells two rows apart when the line is truncated.
+async function chooseReviewSignal({pick,chooseRepo,queue}){
+  const repo=await chooseRepo();
+  if(!repo)return null;
+  const rows=(await queue(['queue',repo])).filter(r=>r.kind==='review-signal'&&Number.isSafeInteger(r.id)&&r.id>0);
+  const items=rows.map((r,i)=>[String(i+1),'Review '+r.review,
+    'PR #'+r.pr+'  ·  信号 #'+r.id+'  ·  '+r.state+'  ·  尝试 '+r.attempts+' 次'+(r.worker?'  ·  '+r.worker:'')]);
+  // Reviews older than the latest 50 deliveries can still be typed in.
+  items.push([String(rows.length+1),'手动输入信号 ID','不在最近 50 条里的 Review']);
+  const n=await pick('选择 Review 信号',items,repo+'  /  '+(rows.length?'开工前 Broker 仍会向 GitHub 复核 CHANGES_REQUESTED':'最近 50 条里没有 Review 信号'));
+  return n==='0'?null:{repo,row:rows[Number(n)-1]??null};
 }
 export async function manage({pick,write,run,askValue,confirm,chooseRepo,queue}){
   const options=[['1','生成配对码','一次有效，五分钟内使用'],['2','撤销设备','终止该身份的活动授权'],
@@ -61,17 +71,27 @@ export async function manage({pick,write,run,askValue,confirm,chooseRepo,queue})
     return;
   }
   if(!['1','2','3'].includes(action))return;
-  let chosen=null;
+  let chosen=null,repo=null;
   if(action==='3'&&pick&&chooseRepo&&queue){
-    chosen=await chooseReviewSignal({pick,write,chooseRepo,queue});
-    if(!chosen)return;
+    const selected=await chooseReviewSignal({pick,chooseRepo,queue});
+    if(!selected)return;
+    ({repo,row:chosen}=selected);
   }
   // The signal's recorded worker is the device that received it (B1); offer it as the default.
   const worker=await askValue('执行器 ID',chosen?.worker&&workerPattern.test(chosen.worker)?chosen.worker:'');
   if(!workerPattern.test(worker))throw Error('执行器 ID 无效');
   const args=[['','invite','revoke','approve-review'][Number(action)],worker];
-  if(action==='3')args.push(chosen?String(chosen.id):await askValue('已人工核实的 Review 信号 ID'));
-  if(await confirm(options[Number(action)-1][1]+'  '+args.slice(1).join(' ')+(chosen?'  （PR #'+chosen.pr+' Review '+chosen.review+'）':''))){
+  let question=options[Number(action)-1][1]+'  '+args.slice(1).join(' ');
+  if(action==='3'){
+    const signal=chosen?String(chosen.id):(await askValue('已人工核实的 Review 信号 ID')).trim();
+    if(!signalPattern.test(signal))throw Error('信号 ID 无效');
+    args.push(signal);
+    // Signal first: it is the object that is actually approved, and the line is cut at the right edge.
+    question='批准 信号 #'+signal+(chosen?'  Review '+chosen.review+'  PR #'+chosen.pr:'')+'  执行器 '+worker;
+    for(const line of [...(repo?factLines('仓库',repo):[]),...(chosen?['PR #'+chosen.pr,'Review '+chosen.review]:[]),
+      '信号 #'+signal,...factLines('执行器',worker),'15 分钟内单次有效'])write(line);
+  }
+  if(await confirm(question)){
     run(args);
     write(action==='1'?'请只在开发机配对终端使用上方一次性配对码。':'操作已登记。');
   }
