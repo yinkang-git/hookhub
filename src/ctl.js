@@ -279,7 +279,13 @@ async function run(args) {
     });
   } else if (command==='worker' && action==='add' && values.length===2) {
     const [id,repo]=values;
+    if (!idPattern.test(id))
+      throw new Error('Worker ID must be 1-64 ASCII letters, digits, dots, underscores or hyphens, starting with a letter or digit.');
     result=await changeConfig(config => {
+      registered(config,repo);
+      const existing=config.workers.find(w=>w.id===id);
+      if (existing?.revoked) throw new Error('Worker ID '+id+' was revoked and cannot be reused; choose a new ID.');
+      if (existing) throw new Error('Worker ID '+id+' already exists; use worker rotate to issue it a new token.');
       const token=randomBytes(32).toString('hex');
       const tokenHash=createHash('sha256').update(token).digest('hex');
       config.workers.push({id,repo,tokenHash});

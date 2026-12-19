@@ -39,13 +39,17 @@ test('CLI creates private config, emits credentials once, and rejects duplicate 
   assert.equal(saved.workers[0].tokenHash,createHash('sha256').update(worker.token).digest('hex'));
   assert.ok(!initial.includes(worker.token));
   await assert.rejects(f.call('repo','add','demo','42','123','https://hooks.example.test'), /Invalid repository registration/);
-  await assert.rejects(f.call('worker','add','pi','demo'), /Invalid worker registration/);
-  await assert.rejects(f.call('worker','add','stranger','missing'), /Invalid worker registration/);
+  await assert.rejects(f.call('worker','add','pi','demo'), /Worker ID pi already exists; use worker rotate/);
+  await assert.rejects(f.call('worker','add','stranger','missing'), /Register this repository first/);
+  await assert.rejects(f.call('worker','add','开发机','demo'), /Worker ID must be 1-64 ASCII/);
   await assert.rejects(f.call('repo','add','other','43','123','http://example.test'), /HTTPS origin/);
   const lock=f.config+'.lock';mkdirSync(lock);
   await assert.rejects(f.call('worker','add','next','demo'), /Registry is locked/);
   rmSync(lock,{recursive:true});
   assert.equal(readFileSync(f.config,'utf8'),initial);
+  await f.run('worker','add','old','demo');
+  await f.run('worker','revoke','old');
+  await assert.rejects(f.call('worker','add','old','demo'), /Worker ID old was revoked and cannot be reused/);
   const dangling=join(f.dir,'dangling-config');symlinkSync(join(f.dir,'missing-private-file'),dangling);
   await assert.rejects(exec(process.execPath,['src/ctl.js','repo','add','z','43','123','https://hooks.example.test'],
     {env:{...f.env,HOOKHUB_CONFIG:dangling}}), /ELOOP/);
