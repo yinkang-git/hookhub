@@ -132,6 +132,26 @@ test('text field edits in place, supports CJK, Tab default and Esc cancel (#23)'
   assert.equal(width('仓库ab'),6);
 });
 
+test('pasted multi-line text stays on one line and one-time tokens are not kept for later screens',async()=>{
+  const {input,output}=tty();
+  const read=prompter({input,output});
+  const field=read({label:'GitHub 仓库'});
+  input.write('\x1b[200~owner/repo\nsecond\r\x1b[201~\r');
+  assert.equal(await field,'owner/reposecond');
+  const ui=terminal({input,output});
+  const log=console.log;console.log=()=>{};
+  try {
+    ui.write('执行器 dev 的 token（只显示这一次）\n'+'a'.repeat(64)+'\n只交给这台执行器');
+    const answer=ui.confirm('确认');
+    await tick();
+    const screen=stripVTControlCharacters(String(output.read()));
+    assert.doesNotMatch(screen,/a{64}/);
+    assert.match(screen,/只交给这台执行器/);
+    input.write('\x1b');
+    await answer;
+  } finally { console.log=log; }
+});
+
 test('confirmation defaults to cancel and shows the preview that preceded it (#23)',async()=>{
   const {input,output}=tty();
   const ui=terminal({input,output});

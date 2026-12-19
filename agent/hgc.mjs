@@ -36,6 +36,11 @@ const transientCodes=new Set(['broker-unavailable','unavailable']);
 export function retryDelay(code,failures){
   const n=Math.max(1,failures);
   if(code==='no-confirmed-delivery')return Math.min(60_000,5000*2**(n-1));
+  // A review revision waits for the maintainer's single-use approval, which is
+  // valid for 15 minutes (B2). The Broker answers this before it calls GitHub and
+  // does not audit it, so polling is cheap; the 5-minute cap guarantees several
+  // attempts inside one approval window instead of an hour-long gap.
+  if(code==='review-unconfirmed')return Math.min(300_000,15_000*2**(n-1));
   return Math.min(transientCodes.has(code)?300_000:3_600_000,60_000*2**(n-1));
 }
 // The failure count restarts whenever an event fails with a different code.
