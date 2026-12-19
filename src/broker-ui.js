@@ -28,7 +28,21 @@ export async function board({pick,write,run}){
     for(const event of audit.filter(x=>x.task===task.task))write(new Date(event.at).toISOString()+'  '+event.action);
   }else for(const [,name,detail] of items)write(name+'  '+detail);
 }
-export async function manage({pick,write,run,askValue,confirm}){
+const workerPattern=/^[\w][\w.-]{0,63}$/;
+// Lists the Review signals Hub recorded for a repository, so the operator
+// picks one instead of copying a numeric ID from logs. Only the fields below
+// are rendered; leases and tokens never reach the screen (K2).
+async function chooseReviewSignal({pick,write,chooseRepo,queue}){
+  const key=await chooseRepo();
+  if(!key)return null;
+  const rows=(await queue(['queue',key])).filter(r=>r.kind==='review-signal'&&Number.isSafeInteger(r.id)&&r.id>0);
+  if(!rows.length){write('最近 50 条投递里没有 Review 信号。');return null;}
+  const items=rows.map((r,i)=>[String(i+1),'PR #'+r.pr+'  ·  Review '+r.review,
+    r.state+'  ·  尝试 '+r.attempts+' 次  ·  信号 #'+r.id+(r.worker?'  ·  '+r.worker:'')]);
+  const n=await pick('选择 Review 信号',items,key+'  /  开工前 Broker 仍会向 GitHub 复核 CHANGES_REQUESTED');
+  return n==='0'?null:rows[Number(n)-1];
+}
+export async function manage({pick,write,run,askValue,confirm,chooseRepo,queue}){
   const options=[['1','生成配对码','一次有效，五分钟内使用'],['2','撤销设备','终止该身份的活动授权'],
     ['3','批准单次修订','只限已核实的 Review 信号'],['4','设备与审计','最近 100 条操作'],['5','自动开发接入提示词','固定版本校验，独立配对'],['0','返回']];
   if(!pick)write(options.map(([k,v])=>k+' '+v).join(' · '));
@@ -47,11 +61,17 @@ export async function manage({pick,write,run,askValue,confirm}){
     return;
   }
   if(!['1','2','3'].includes(action))return;
-  const worker=await askValue('执行器 ID');
-  if(!/^[\w][\w.-]{0,63}$/.test(worker))throw Error('执行器 ID 无效');
+  let chosen=null;
+  if(action==='3'&&pick&&chooseRepo&&queue){
+    chosen=await chooseReviewSignal({pick,write,chooseRepo,queue});
+    if(!chosen)return;
+  }
+  // The signal's recorded worker is the device that received it (B1); offer it as the default.
+  const worker=await askValue('执行器 ID',chosen?.worker&&workerPattern.test(chosen.worker)?chosen.worker:'');
+  if(!workerPattern.test(worker))throw Error('执行器 ID 无效');
   const args=[['','invite','revoke','approve-review'][Number(action)],worker];
-  if(action==='3')args.push(await askValue('已人工核实的 Review 信号 ID'));
-  if(await confirm(options[Number(action)-1][1]+'  '+args.slice(1).join(' '))){
+  if(action==='3')args.push(chosen?String(chosen.id):await askValue('已人工核实的 Review 信号 ID'));
+  if(await confirm(options[Number(action)-1][1]+'  '+args.slice(1).join(' ')+(chosen?'  （PR #'+chosen.pr+' Review '+chosen.review+'）':''))){
     run(args);
     write(action==='1'?'请只在开发机配对终端使用上方一次性配对码。':'操作已登记。');
   }

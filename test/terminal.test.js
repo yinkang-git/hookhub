@@ -190,3 +190,61 @@ test('Esc in a form returns to the menu and registry reads are shared within one
   // home + (chooseRepo and worker form share one snapshot) + home again
   assert.deepEqual(calls,[['auth','status'],['auth','status']]);
 });
+
+// Menu 9 -> 3 (contract B2, K2): pick a Review signal instead of typing its Hub ID.
+const reviewQueue=[
+  {id:31,state:'queued',attempts:0,kind:'issue-ready-signal',issue:5,pr:null,review:null,worker:null,lease:'masked-lease'},
+  {id:30,state:'done',attempts:1,kind:'review-signal',issue:null,pr:9,review:24,worker:'pi-dev',lease:'masked-lease'},
+  {id:27,state:'dead',attempts:5,kind:'review-signal',issue:null,pr:7,review:19,worker:null,lease:'masked-lease'},
+];
+function reviewMenu({picks,answers=[],queue=reviewQueue}){
+  const calls=[],approvals=[],output=[],pickCalls=[],asked=[];
+  const run=runMenu({prefs:{},write:s=>output.push(s),
+    pick:async(title,items,info)=>{pickCalls.push({title,items,info});return picks.shift()??'0';},
+    ask:async(label,meta)=>{asked.push({label,meta});return answers.shift()??'';},
+    ctl:async args=>{calls.push(args);return args[0]==='queue'?queue:state;},
+    broker:args=>{approvals.push(args);return null;}});
+  return {run,calls,approvals,output,pickCalls,asked};
+}
+
+test('approving a review revision picks the signal from the queue and passes its Hub ID (B2)',async()=>{
+  const m=reviewMenu({picks:['9','3','1','1','0'],answers:['','y']});
+  await m.run;
+  // Repo 'a' is chosen, then only the 50-row queue of that repo is read.
+  assert.deepEqual(m.calls.filter(c=>c[0]==='queue'),[['queue','a']]);
+  const list=m.pickCalls.find(c=>c.title==='选择 Review 信号');
+  assert.equal(list.items.length,2,'issue-ready signals are not offered');
+  const text=stripVTControlCharacters(list.items.flat().join(' '));
+  assert.match(text,/PR #9 +· +Review 24/);
+  assert.match(text,/done +· +尝试 1 次 +· +信号 #30/);
+  assert.match(text,/PR #7 +· +Review 19/);
+  assert.doesNotMatch(text+list.info+m.output.join(' '),/masked-lease|Issue #5/);
+  // The worker recorded on the signal is the default; an empty answer accepts it.
+  const worker=m.asked.find(a=>a.meta?.label==='执行器 ID');
+  assert.equal(worker.meta.defaultValue,'pi-dev');
+  assert.doesNotMatch(m.asked.map(a=>a.label).join(' '),/Review 信号 ID/);
+  assert.deepEqual(m.approvals,[['approve-review','pi-dev','30']]);
+  assert.match(m.output.join(' '),/操作已登记/);
+});
+
+test('review approval still needs confirmation; cancel and empty lists change nothing (B2)',async()=>{
+  const declined=reviewMenu({picks:['9','3','1','2','0'],answers:['dev','']});
+  await declined.run;
+  assert.deepEqual(declined.approvals,[]);
+  const cancelled=reviewMenu({picks:['9','3','1','0','0']});
+  await cancelled.run;
+  assert.deepEqual(cancelled.approvals,[]);
+  assert.equal(cancelled.asked.length,0);
+  const none=reviewMenu({picks:['9','3','1','0'],queue:[reviewQueue[0]]});
+  await none.run;
+  assert.deepEqual(none.approvals,[]);
+  assert.match(none.output.join(' '),/没有 Review 信号/);
+  assert.equal(none.pickCalls.some(c=>c.title==='选择 Review 信号'),false);
+});
+
+test('a signal without a recorded worker still asks for the executor ID (B2)',async()=>{
+  const m=reviewMenu({picks:['9','3','1','2','0'],answers:['other-dev','y']});
+  await m.run;
+  assert.equal(m.asked.find(a=>a.meta?.label==='执行器 ID').meta.defaultValue,'');
+  assert.deepEqual(m.approvals,[['approve-review','other-dev','27']]);
+});
