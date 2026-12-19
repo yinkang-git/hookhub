@@ -174,7 +174,7 @@ export async function runMenu({ask,pick,confirm:choose,broker=brokerCommand,writ
     if (choice==='0' || choice==='q' || choice==='退出') return;
     try {
       if(choice==='8')await board({pick,write,run:broker});
-      else if(choice==='9')await manage({pick,write,run:broker,askValue,confirm});
+      else if(choice==='9')await manage({pick,write,run:broker,askValue,confirm,chooseRepo,queue:run});
       else if (choice==='1') {
         const repo=requireValue(await askValue('GitHub 仓库，格式 owner/repo'));
         const login=requireValue(await askValue('维护者 GitHub 用户名',prefs.login||repo.split('/')[0]));

@@ -126,3 +126,13 @@ test('non-default worker port survives regenerating an onboarding prompt',async(
   await menu.run();
   assert.deepEqual(origins,['https://example.org:8443','https://example.org:8443']);
 });
+
+test('without a TUI picker, review approval keeps the typed signal ID and reads no queue (B2)',async()=>{
+  const approvals=[],calls=[];
+  const u=ui(['9','3','dev','30','y','0'],{broker:args=>{approvals.push(args);return null;},
+    ctl:async args=>{calls.push(args);return {repositories:[],workers:[]};}});
+  await u.run();
+  assert.deepEqual(approvals,[['approve-review','dev','30']]);
+  assert.ok(u.prompts.some(x=>x.includes('Review 信号 ID')));
+  assert.ok(!calls.some(c=>c[0]==='queue'));
+});

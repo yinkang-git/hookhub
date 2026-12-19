@@ -210,3 +210,134 @@ test('Esc in a form returns to the menu and registry reads are shared within one
   // home + (chooseRepo and worker form share one snapshot) + home again
   assert.deepEqual(calls,[['auth','status'],['auth','status']]);
 });
+
+// Menu 9 -> 3 (contract B2, K2): pick a Review signal instead of typing its Hub ID.
+const reviewQueue=[
+  {id:31,state:'queued',attempts:0,kind:'issue-ready-signal',issue:5,pr:null,review:null,worker:null,lease:'masked-lease'},
+  {id:30,state:'done',attempts:1,kind:'review-signal',issue:null,pr:9,review:24,worker:'pi-dev',lease:'masked-lease'},
+  {id:27,state:'dead',attempts:5,kind:'review-signal',issue:null,pr:7,review:19,worker:null,lease:'masked-lease'},
+];
+function reviewMenu({picks,answers=[],queue=reviewQueue}){
+  const calls=[],approvals=[],output=[],pickCalls=[],asked=[],confirms=[];
+  const run=runMenu({prefs:{},write:s=>output.push(s),
+    pick:async(title,items,info)=>{pickCalls.push({title,items,info});return picks.shift()??'0';},
+    ask:async(label,meta)=>{
+      if(/\[y\/N\]/.test(label)){confirms.push(label);return answers.shift()??'';}
+      asked.push({label,meta});return answers.shift()??'';},
+    ctl:async args=>{calls.push(args);return args[0]==='queue'?queue:state;},
+    broker:args=>{approvals.push(args);return null;}});
+  return {run,calls,approvals,output,pickCalls,asked,confirms};
+}
+const askedWorker=m=>m.asked.find(a=>a.meta?.label==='执行器 ID');
+
+test('approving a review revision picks the signal from the queue and passes its Hub ID (B2)',async()=>{
+  const m=reviewMenu({picks:['9','3','1','1','0'],answers:['','y']});
+  await m.run;
+  // Repo 'a' is chosen, then only the 50-row queue of that repo is read.
+  assert.deepEqual(m.calls.filter(c=>c[0]==='queue'),[['queue','a']]);
+  const list=m.pickCalls.find(c=>c.title==='选择 Review 信号');
+  assert.equal(list.items.length,3,'two review signals plus the manual-ID entry; issue-ready rows are not offered');
+  const text=list.items.flat().join(' ');
+  assert.match(text,/Review 24 +PR #9 +· +信号 #30 +· +done +· +尝试 1 次/);
+  assert.match(text,/Review 19 +PR #7 +· +信号 #27/);
+  assert.doesNotMatch(text+list.info+m.output.join(' '),/masked-lease|Issue #5/);
+  // The worker recorded on the signal is the default; an empty answer accepts it.
+  assert.equal(askedWorker(m).meta.defaultValue,'pi-dev');
+  assert.doesNotMatch(m.asked.map(a=>a.label).join(' '),/Review 信号 ID/);
+  assert.deepEqual(m.approvals,[['approve-review','pi-dev','30']]);
+  assert.match(m.output.join(' '),/操作已登记/);
+  // The confirmation names every object on its own short line, signal ID first in the prompt.
+  assert.deepEqual(m.output.slice(0,6),['仓库 a','PR #9','Review 24','信号 #30','执行器 pi-dev','15 分钟内单次有效']);
+  assert.match(m.confirms[0],/^批准 信号 #30 +Review 24 +PR #9 +执行器 pi-dev/);
+});
+
+test('review approval still needs confirmation; cancel changes nothing (B2)',async()=>{
+  const declined=reviewMenu({picks:['9','3','1','2','0'],answers:['dev','']});
+  await declined.run;
+  assert.deepEqual(declined.approvals,[]);
+  const cancelled=reviewMenu({picks:['9','3','1','0','0']});
+  await cancelled.run;
+  assert.deepEqual(cancelled.approvals,[]);
+  assert.equal(cancelled.asked.length,0);
+});
+
+test('a signal without a recorded worker still asks for the executor ID (B2)',async()=>{
+  const m=reviewMenu({picks:['9','3','1','2','0'],answers:['other-dev','y']});
+  await m.run;
+  assert.equal(askedWorker(m).meta.defaultValue,'');
+  assert.deepEqual(m.approvals,[['approve-review','other-dev','27']]);
+});
+
+test('the TUI list ends with a manual signal-ID entry for reviews outside the latest 50 (B2)',async()=>{
+  const m=reviewMenu({picks:['9','3','1','3','0'],answers:['dev','12345','y']});
+  await m.run;
+  const list=m.pickCalls.find(c=>c.title==='选择 Review 信号');
+  assert.deepEqual(list.items.at(-1).slice(0,2),['3','手动输入信号 ID']);
+  assert.deepEqual(m.approvals,[['approve-review','dev','12345']]);
+  assert.deepEqual(m.output.slice(0,4),['仓库 a','信号 #12345','执行器 dev','15 分钟内单次有效']);
+  // With no review rows in the latest 50, the manual entry is still offered and explained.
+  const none=reviewMenu({picks:['9','3','1','1','0'],queue:[reviewQueue[0]],answers:['dev','77','y']});
+  await none.run;
+  const only=none.pickCalls.find(c=>c.title==='选择 Review 信号');
+  assert.equal(only.items.length,1);
+  assert.match(only.info,/没有 Review 信号/);
+  assert.deepEqual(none.approvals,[['approve-review','dev','77']]);
+  // A malformed ID never reaches the broker.
+  const bad=reviewMenu({picks:['9','3','1','3','0'],answers:['dev','30; rm','y']});
+  await bad.run;
+  assert.deepEqual(bad.approvals,[]);
+  assert.match(bad.output.join(' '),/信号 ID 无效/);
+});
+
+const settle=async()=>{await tick();await tick();};
+// Drive the real terminal layer at the narrowest supported width and read what is on screen.
+function screenReader(output){
+  const rows=[];
+  return ()=>{
+    const data=String(output.read()??'');
+    if(data.includes('\x1b[2J'))rows.length=0;
+    for(const [,n,text] of data.matchAll(/\x1b\[(\d+);1H([^\x1b]*(?:\x1b\[[0-9;]*m[^\x1b]*)*)\x1b\[K/g))rows[Number(n)-1]=stripVTControlCharacters(text);
+    return rows.map(r=>(r??'').trimEnd());
+  };
+}
+test('on a 34-column terminal the list tells long Review IDs apart and the confirmation names the object (B2)',async()=>{
+  const input=new PassThrough(),output=new PassThrough();
+  input.setRawMode=value=>{input.isRaw=value;};
+  output.columns=34;output.rows=24;
+  const worker='windows-pi-thinkpad-lab-bench-device-0001';
+  const queue=[
+    {id:901,state:'done',attempts:1,kind:'review-signal',pr:128,review:2400000001,worker},
+    {id:902,state:'done',attempts:1,kind:'review-signal',pr:128,review:2400000002,worker},
+  ];
+  const read=screenReader(output),log=console.log;console.log=()=>{};
+  const approvals=[];
+  try{
+    const ui=terminal({input,output});
+    const menu=runMenu({prefs:{},...ui,ctl:async args=>args[0]==='queue'?queue:state,
+      broker:args=>{approvals.push(args);return null;}});
+    await settle();input.write('9');
+    await settle();input.write('3');
+    await settle();input.write('1');                 // repository "a"
+    await settle();
+    let screen=read().join('\n');
+    // The label is the whole Review ID, so truncation cannot make two rows identical.
+    assert.match(screen,/Review 2400000001/);
+    assert.match(screen,/Review 2400000002/);
+    input.write('2');                              // second review
+    await settle();                                  // executor ID field
+    input.write('\r');                             // accept the recorded worker
+    await settle();
+    screen=read().join('\n');                      // confirmation screen; the default answer is 取消
+    assert.match(screen,/信号 #902/,'signal ID visible');
+    assert.match(screen,/PR #128/,'PR visible');
+    assert.match(screen,/Review 2400000002/,'Review visible');
+    const lines=screen.split('\n').map(x=>x.trim());
+    const from=lines.findIndex(x=>x.startsWith('执行器 '));
+    const to=lines.findIndex(x=>x.startsWith('15 分钟'));
+    assert.equal(lines.slice(from,to).join('').replace('执行器 ',''),worker,'wrapped worker ID is complete');
+    for(const line of screen.split('\n'))assert.ok(width(line)<=34,'line fits 34 columns: '+line);
+    input.write('q');                              // abort without approving
+    await menu;
+    assert.deepEqual(approvals,[]);
+  } finally { console.log=log; }
+});
