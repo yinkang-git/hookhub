@@ -109,6 +109,8 @@ test('failure codes are whitelisted and refused events back off',async()=>{
   assert.equal(failureCode(Error('ENOENT: /home/user/.hookhub-device/identity')),'check-task');
   assert.equal(failureCode(undefined),'check-task');
   assert.deepEqual([1,2,3,5].map(n=>retryDelay('no-confirmed-delivery',n)),[5000,10000,20000,60000]);
+  // B2: the approval lasts 15 minutes, so the wait for it must never exceed 5 minutes.
+  assert.deepEqual([1,2,3,4,5,6,40].map(n=>retryDelay('review-unconfirmed',n)),[15000,30000,60000,120000,240000,300000,300000]);
   assert.deepEqual([1,2,3,7,40].map(n=>retryDelay('not-ready',n)),[60000,120000,240000,3600000,3600000]);
 });
 

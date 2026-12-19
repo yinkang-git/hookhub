@@ -36,6 +36,11 @@ const muted=s=>paint('90',s);
 const bold=s=>paint('1',s);
 const alert=s=>paint('1;91',s);
 export const clean=s=>String(s).replace(/[\x00-\x09\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g,'');
+// A single-line field value: no control characters at all, so a pasted
+// multi-line block cannot smuggle a line break into a repository or worker name.
+const lineText=s=>String(s).replace(/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g,'');
+// One-time credentials are 64 hex characters; never keep them for later screens.
+const secretLike=/[0-9a-f]{64}/i;
 
 // Terminal cell width: East Asian wide and emoji ranges take two columns.
 function cell(ch){
@@ -307,7 +312,7 @@ export function prompter({input=process.stdin,output=process.stdout}={}){
       else if(k.ctrl && k.name==='w'){ const from=wordBefore(chars,at);chars.splice(from,at-from);at=from; }
       else if(k.name==='tab'){ if(!chars.length && defaultValue){chars=Array.from(defaultValue);at=chars.length;} }
       else if(ch && !k.ctrl && !k.meta){
-        const add=Array.from(clean(ch));
+        const add=Array.from(lineText(ch));
         if(chars.length+add.length>MAX_INPUT)hint='最多 '+MAX_INPUT+' 个字符';
         else { chars.splice(at,0,...add);at+=add.length; }
       }
@@ -343,7 +348,7 @@ export function terminal({input=process.stdin,output=process.stdout}={}){
   function write(text){
     printed=true;
     const value=clean(text);
-    notes.push(...value.split('\n'));
+    notes.push(...value.split('\n').filter(line=>!secretLike.test(line)));
     if(notes.length>200)notes=notes.slice(-200);
     if(value.startsWith('未完成'))console.log(alert(value));
     else if(value==='已生效。')console.log(mint('  ✓ '+value));
